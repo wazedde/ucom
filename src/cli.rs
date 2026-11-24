@@ -149,4 +149,14 @@ pub enum Command {
     /// If the cache cannot be written, ucom continues without it and prints a warning.
     #[command()]
     Cache(CacheArguments),
+
+    /// Print a shell completion script to standard output.
+    ///
+    /// Save it where your shell loads completions, for example:
+    /// 'ucom completions zsh > ~/.zfunc/_ucom'. See the README for other shells.
+    Completions {
+        /// The shell to write the script for.
+        #[arg(value_name = "SHELL")]
+        shell: clap_complete::Shell,
+    },
 }

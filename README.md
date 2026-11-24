@@ -232,6 +232,28 @@ The `build` command injects `UnityBuilder.cs` into your project. Control this be
 - `persistent` - Inject and leave in project
 - `off` - Don't inject, fail if script missing
 
+## Shell Completions
+
+`ucom completions <SHELL>` prints a completion script for `bash`, `zsh`, `fish`, `powershell` or `elvish`.
+Write it to where your shell loads completions, and run it again after updating ucom:
+
+```bash
+# bash
+ucom completions bash > ~/.local/share/bash-completion/completions/ucom
+
+# zsh: ~/.zfunc must be in fpath before compinit runs (fpath+=~/.zfunc in ~/.zshrc)
+ucom completions zsh > ~/.zfunc/_ucom
+
+# fish
+ucom completions fish > ~/.config/fish/completions/ucom.fish
+```
+
+PowerShell: add `ucom completions powershell | Out-String | Invoke-Expression` to your `$PROFILE`.
+Elvish: add `eval (ucom completions elvish | slurp)` to `~/.config/elvish/rc.elv`.
+
+The fish script completes commands and options, but not the values of positional arguments such as
+the platform in `ucom build`.
+
 ## Command Aliases
 
 Most commands have short aliases:

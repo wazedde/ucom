@@ -206,7 +206,19 @@ fn run(cli: Cli) -> anyhow::Result<()> {
         }
 
         Command::Cache(arguments) => manage_cache(&arguments),
+
+        Command::Completions { shell } => {
+            print_completions(shell, &mut std::io::stdout());
+            Ok(())
+        }
     }
+}
+
+/// Writes the completion script for `shell`, generated from the command line definition.
+fn print_completions(shell: clap_complete::Shell, out: &mut impl std::io::Write) {
+    let mut command = Cli::command();
+    let name = command.get_name().to_owned();
+    clap_complete::generate(shell, &mut command, name, out);
 }
 
 /// Lists Unity versions: `ucom editor list` and its shortcut `ucom list`.
@@ -371,6 +383,18 @@ mod tests {
         // A version names what to install, so the project options do not apply.
         assert!(parse(&["install", "2022.3", "--latest"]).is_err());
         assert!(parse(&["install", "2022.3", "-p", "Game"]).is_err());
+    }
+
+    #[test]
+    fn completions_are_generated_for_every_shell() {
+        use clap_complete::Shell;
+        for &shell in <Shell as ValueEnum>::value_variants() {
+            let mut script = Vec::new();
+            print_completions(shell, &mut script);
+            let script = String::from_utf8(script).unwrap();
+            assert!(script.contains("ucom"), "{shell}");
+            assert!(script.contains("build"), "{shell}");
+        }
     }
 
     #[test]
