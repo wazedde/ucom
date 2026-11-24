@@ -10,7 +10,7 @@ pub struct OpenArguments {
     pub project: ProjectArg,
 
     /// Upgrade the project to a newer Unity version before opening.
-    /// If no version is specified, uses the latest installed version matching the project's `major.minor`.
+    /// If no version is specified, uses the latest installed version matching the project's major.minor.
     /// A version pattern (e.g., '2022', '2022.3', '2022.3.*') selects the latest installed version that matches it.
     #[arg(long = "upgrade", value_name = "VERSION", num_args = 0..=1, require_equals = true, default_missing_value = None)]
     pub upgrade_version: Option<Option<VersionPattern>>, // Outer Option: present?, Inner Option: value provided?

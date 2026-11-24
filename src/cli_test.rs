@@ -36,22 +36,22 @@ pub struct TestArguments {
 
     /// Filter tests to run based on categories assigned using the [Category] attribute.
     ///
-    /// Provide a semicolon-separated list within quotes (e.g., "Integration;UI").
-    /// Use '!' prefix to exclude a category (e.g., "!Slow"). Combines with other filters.
+    /// Provide a semicolon-separated list within quotes (e.g., 'Integration;UI').
+    /// Use '!' prefix to exclude a category (e.g., '!Slow'). Combines with other filters.
     #[arg(long, value_name = "LIST")]
     pub categories: Option<String>,
 
     /// Filter tests to run by their full names or name patterns (regex supported).
     ///
-    /// Provide a semicolon-separated list within quotes (e.g., "MyNamespace.MyTestClass.MyTestMethod").
-    /// Use '!' prefix to exclude a test (e.g., "!FailingTest").
+    /// Provide a semicolon-separated list within quotes (e.g., 'MyNamespace.MyTestClass.MyTestMethod').
+    /// Use '!' prefix to exclude a test (e.g., '!FailingTest').
     /// Format for parameterized tests: 'ClassName\.MethodName\(Param1,Param2\)'. Combines with other filters.
     #[arg(long, value_name = "LIST")]
     pub tests: Option<String>,
 
     /// Filter tests to run based on the assembly they belong to.
     ///
-    /// Provide a semicolon-separated list of assembly names within quotes (e.g., "MyTests.dll;AnotherAssembly").
+    /// Provide a semicolon-separated list of assembly names within quotes (e.g., 'MyTests.dll;AnotherAssembly').
     /// Combines with other filters.
     #[arg(long, value_name = "LIST")]
     pub assemblies: Option<String>,

@@ -12,6 +12,7 @@ use crate::cli_test::TestArguments;
 use crate::cli_updates::UpdatesArguments;
 use crate::utils::path_ext::PlatformConsistentPathExt;
 use clap::ColorChoice;
+use clap::builder::styling::{AnsiColor, Styles};
 use std::path::PathBuf;
 
 /// The Unity project a command works on, shared by the project commands.
@@ -72,10 +73,23 @@ impl Cli {
 pub const ENV_BUILD_TARGET: &str = "UCOM_BUILD_TARGET";
 pub const ENV_PACKAGE_LEVEL: &str = "UCOM_PACKAGE_LEVEL";
 
+/// Colours for clap's help and error output, as cargo uses them: green headings, cyan for what
+/// you type (commands, options, values) and placeholders.
+pub const HELP_STYLES: Styles = Styles::styled()
+    .header(AnsiColor::Green.on_default().bold())
+    .usage(AnsiColor::Green.on_default().bold())
+    .literal(AnsiColor::Cyan.on_default().bold())
+    .placeholder(AnsiColor::Cyan.on_default())
+    .error(AnsiColor::Red.on_default().bold())
+    .valid(AnsiColor::Cyan.on_default().bold())
+    .invalid(AnsiColor::Yellow.on_default().bold());
+
 /// Unity Commander: A command-line interface for managing Unity projects.
 #[derive(clap::Parser)]
 #[command(author, version, about)]
 #[command(arg_required_else_help = true)]
+#[command(max_term_width = 120)]
+#[command(styles = HELP_STYLES)]
 pub struct Cli {
     /// When to use colour. 'auto' colours a terminal unless the NO_COLOR environment variable is
     /// set, and also a pipe or file when CLICOLOR_FORCE is set. 'always' and 'never' ignore both
@@ -144,8 +158,8 @@ pub enum Command {
 
     /// Manage the download cache for Unity release data.
     ///
-    /// Cached files are refreshed after one hour. Use `ucom list --refresh` to force a full
-    /// refresh of the release data, or `ucom cache clear` to remove all cached files.
+    /// Cached files are refreshed after one hour. Use 'ucom list --refresh' to force a full
+    /// refresh of the release data, or 'ucom cache clear' to remove all cached files.
     /// If the cache cannot be written, ucom continues without it and prints a warning.
     #[command()]
     Cache(CacheArguments),

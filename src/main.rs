@@ -29,6 +29,7 @@ mod cli_run;
 mod cli_test;
 mod cli_updates;
 mod commands;
+mod help_style;
 mod nunit;
 mod style_definitions;
 mod templates;
@@ -77,7 +78,8 @@ fn main() -> ExitCode {
 /// With `--color auto`, clap follows `NO_COLOR` and `CLICOLOR_FORCE` as ucom does. It also turns
 /// colour off for `CLICOLOR=0` and `TERM=dumb`, which ucom's own output does not.
 fn parse_cli() -> Cli {
-    let mut command = Cli::command();
+    let mut command =
+        help_style::with_highlighted_help(Cli::command(), *cli::HELP_STYLES.get_literal());
     if let Some(choice) = color_choice_in(std::env::args_os().skip(1)) {
         command = command.color(choice);
     }
