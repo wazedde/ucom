@@ -2,8 +2,8 @@ use crate::cli::{Cli, Command};
 use crate::cli_editor::{EditorArguments, EditorCommand};
 use crate::cli_list::ListArguments;
 use crate::commands::{
-    add_to_project, build_project, find_project_updates, install_latest_matching, list_versions,
-    manage_cache, new_project, open_project, project_info, run_tests, run_unity,
+    add_to_project, build_project, find_project_updates, install, list_versions, manage_cache,
+    new_project, open_project, project_info, run_tests, run_unity,
 };
 use crate::style_definitions::{Styled, Tone};
 use crate::unity::release_api::UpdatePolicy;
@@ -20,6 +20,7 @@ mod cli_build;
 mod cli_cache;
 mod cli_editor;
 mod cli_info;
+mod cli_install;
 mod cli_list;
 mod cli_new;
 mod cli_open;
@@ -172,14 +173,13 @@ fn run(cli: Cli) -> anyhow::Result<()> {
             command: EditorCommand::List(arguments),
         }) => list(&arguments),
 
-        Command::Install { version } => {
-            install_latest_matching(&version, UpdatePolicy::Incremental)
-                .context("Cannot install the Unity version")
-        }
+        Command::Install(arguments)
+        | Command::Editor(EditorArguments {
+            command: EditorCommand::Install(arguments),
+        }) => install(&arguments, UpdatePolicy::Incremental)
+            .context("Cannot install the Unity version"),
 
-        Command::Info(arguments) => {
-            project_info(&arguments, UpdatePolicy::Incremental).context("Cannot show project info")
-        }
+        Command::Info(arguments) => project_info(&arguments).context("Cannot show project info"),
 
         Command::Updates(arguments) => find_project_updates(&arguments, UpdatePolicy::Incremental)
             .context("Cannot show Unity updates for the project"),
@@ -348,6 +348,28 @@ mod tests {
         );
         assert!(list_type(&["list", "--latest", "--available"]).is_err());
         assert!(list_type(&["list", "all"]).is_err());
+    }
+
+    #[test]
+    fn install_is_a_shortcut_for_editor_install() {
+        use clap::Parser;
+        let parse = |args: &[&str]| Cli::try_parse_from(["ucom"].iter().chain(args));
+        let install = |args: &[&str]| match parse(args).unwrap().command {
+            Some(
+                Command::Install(arguments)
+                | Command::Editor(EditorArguments {
+                    command: EditorCommand::Install(arguments),
+                }),
+            ) => arguments,
+            _ => panic!("not parsed as an install command"),
+        };
+
+        assert!(install(&["i"]).version.is_none());
+        assert!(install(&["install", "2022.3", "-y"]).yes);
+        assert!(install(&["editor", "install", "--latest", "-p", "Game"]).latest);
+        // A version names what to install, so the project options do not apply.
+        assert!(parse(&["install", "2022.3", "--latest"]).is_err());
+        assert!(parse(&["install", "2022.3", "-p", "Game"]).is_err());
     }
 
     #[test]

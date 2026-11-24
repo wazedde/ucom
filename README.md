@@ -72,6 +72,9 @@ ucom list --latest                                 # Show latest releases
 ucom list --available -u '2022.3.*'                # Show all 2022.3 releases
 ucom install 2022.3.5f1                            # Install specific version
 ucom install 2022.3                                # Install latest 2022.3 release
+ucom install                                       # Install the project's Unity version
+ucom install --latest                              # Install the newest release in the project's major.minor
+ucom install 2022.3 -y                             # Install without asking (needed in scripts)
 ```
 
 ### Version Patterns
@@ -237,7 +240,7 @@ Most commands have short aliases:
 - `ucom b` = `ucom build`
 - `ucom t` = `ucom test`
 - `ucom ls` = `ucom list` = `ucom editor list`
-- `ucom i` = `ucom info`
+- `ucom i` = `ucom install` = `ucom editor install`
 - `ucom u` = `ucom updates`
 - `ucom r` = `ucom run`
 

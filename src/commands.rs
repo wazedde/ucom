@@ -2,7 +2,7 @@ pub use add_cmd::add_to_project;
 pub use build_cmd::build_project;
 pub use cache_cmd::manage_cache;
 pub use info_cmd::project_info;
-pub use install_cmd::install_latest_matching;
+pub use install_cmd::install;
 pub use list_cmd::list_versions;
 pub use new_cmd::new_project;
 pub use open_cmd::open_project;

@@ -9,10 +9,6 @@ pub struct InfoArguments {
     #[command(flatten)]
     pub project: ProjectArg,
 
-    /// Install the project's required Unity version if it's not already installed.
-    #[arg(long)]
-    pub install_required: bool,
-
     /// Recursively search directories for the Unity project.
     #[arg(short = 'R', long)]
     pub recursive: bool,

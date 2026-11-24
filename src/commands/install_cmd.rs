@@ -1,42 +1,84 @@
+use crate::cli_install::InstallArguments;
 use crate::style_definitions::{Styled, Tone};
-use crate::unity::VersionPattern;
 use crate::unity::release_api::{UpdatePolicy, fetch_latest_releases};
 use crate::unity::release_api_data::ReleaseData;
+use crate::unity::{ProjectPath, VersionPattern, find_available_updates};
+use crate::utils::prompt::confirm;
 use anyhow::{anyhow, bail, ensure};
 use yansi::Paint;
 
-pub fn install_latest_matching(pattern: &VersionPattern, mode: UpdatePolicy) -> anyhow::Result<()> {
-    let releases = fetch_latest_releases(mode)?;
-    let release = releases
-        .iter()
-        .filter(|rd| pattern.matches(rd.version))
-        .max_by_key(|rd| rd.version)
-        .ok_or_else(|| anyhow!("No version found that matches `{pattern}`"))?;
+/// Installs the Unity version the arguments select: a given version or pattern, the project's
+/// version, or with `--latest` the newest release in the project's major.minor series.
+pub fn install(arguments: &InstallArguments, mode: UpdatePolicy) -> anyhow::Result<()> {
+    if let Some(pattern) = &arguments.version {
+        let releases = fetch_latest_releases(mode)?;
+        let release = latest_matching(releases.iter(), pattern)?;
+        return install_release(release, arguments);
+    }
 
-    install_version(release)
+    let version = ProjectPath::from_dir(&arguments.project.dir)?.unity_version()?;
+    if arguments.latest {
+        let updates = find_available_updates(version, mode)?;
+        let release = updates
+            .newer_releases
+            .iter()
+            .last()
+            .unwrap_or(&updates.current_release);
+        install_release(release, arguments)
+    } else {
+        let releases = fetch_latest_releases(mode)?;
+        install_release(releases.get_by_version(version)?, arguments)
+    }
 }
 
-pub fn install_version(release: &ReleaseData) -> anyhow::Result<()> {
+fn latest_matching<'a>(
+    releases: impl Iterator<Item = &'a ReleaseData>,
+    pattern: &VersionPattern,
+) -> anyhow::Result<&'a ReleaseData> {
+    releases
+        .filter(|rd| pattern.matches(rd.version))
+        .max_by_key(|rd| rd.version)
+        .ok_or_else(|| anyhow!("No version found that matches `{pattern}`"))
+}
+
+/// Installs a release through a Unity Hub deep link, after asking unless `--yes`. A version
+/// that is already installed is reported, not an error.
+fn install_release(release: &ReleaseData, arguments: &InstallArguments) -> anyhow::Result<()> {
+    let version = release.version;
+    if version.is_editor_installed()? {
+        println!("Unity {} is already installed", version.bold());
+        return Ok(());
+    }
+
+    let deep_link = release.unity_hub_deep_link.as_str();
     ensure!(
-        !release.version.is_editor_installed()?,
-        "Version {} is already installed",
-        release.version
+        !deep_link.is_empty(),
+        "No Unity Hub deep link available for version {version}"
     );
+
+    if arguments.dry_run {
+        println!(
+            "Would open Unity Hub with deep link {l} to install version {v}",
+            l = deep_link.tone(Tone::Link),
+            v = version.bold()
+        );
+        return Ok(());
+    }
+
+    if !arguments.yes && !confirm(&format!("Install Unity {version} with Unity Hub?"))? {
+        println!("Unity {version} was not installed");
+        return Ok(());
+    }
 
     println!(
         "Opening Unity Hub with deep link {l} to install version {v}",
-        l = release.unity_hub_deep_link.tone(Tone::Link),
-        v = release.version.bold()
+        l = deep_link.tone(Tone::Link),
+        v = version.bold()
     );
+    open_deep_link(deep_link)
+}
 
-    let deep_link = release.unity_hub_deep_link.as_str();
-
-    ensure!(
-        !deep_link.is_empty(),
-        "No Unity Hub deep link available for version {}",
-        release.version
-    );
-
+fn open_deep_link(deep_link: &str) -> anyhow::Result<()> {
     if cfg!(target_os = "linux") {
         // Unity Hub inherits the terminal's file descriptors and writes GPU
         // initialisation noise (e.g. VA-API errors) to stderr asynchronously,

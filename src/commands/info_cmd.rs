@@ -1,5 +1,4 @@
 use crate::cli_info::{InfoArguments, PackagesInfoLevel};
-use crate::commands::install_latest_matching;
 use crate::commands::output::Mark;
 use crate::commands::release_issue::report_error_description;
 use crate::style_definitions::{Styled, Tone};
@@ -8,7 +7,7 @@ use crate::unity::project::{
     walk_visible_directories,
 };
 use crate::unity::release_api::{UpdatePolicy, fetch_latest_releases};
-use crate::unity::{BuildProfilesStatus, Version, VersionPattern, release_notes_url};
+use crate::unity::{BuildProfilesStatus, Version, release_notes_url};
 use crate::utils;
 use crate::utils::path_ext::PlatformConsistentPathExt;
 use crate::utils::report::{HeaderLevel, Report};
@@ -17,7 +16,7 @@ use std::path::Path;
 use yansi::Paint;
 
 /// Shows project information.
-pub fn project_info(arguments: &InfoArguments, mode: UpdatePolicy) -> anyhow::Result<()> {
+pub fn project_info(arguments: &InfoArguments) -> anyhow::Result<()> {
     let path = arguments.project.dir.as_path();
     if arguments.recursive {
         show_recursive_project_info(path, arguments.packages, arguments.report)
@@ -26,8 +25,7 @@ pub fn project_info(arguments: &InfoArguments, mode: UpdatePolicy) -> anyhow::Re
             path,
             arguments.packages,
             arguments.report,
-            arguments.install_required,
-            mode,
+            &arguments.project.hint(),
         )
     }
 }
@@ -68,8 +66,7 @@ fn show_project_info(
     path: &Path,
     packages_level: PackagesInfoLevel,
     show_release_notes: bool,
-    install_required: bool,
-    mode: UpdatePolicy,
+    project_hint: &str,
 ) -> anyhow::Result<()> {
     let report = if show_release_notes {
         yansi::disable();
@@ -86,15 +83,11 @@ fn show_project_info(
 
     if !version.is_editor_installed()? {
         report.blank_line();
-        if install_required {
-            install_latest_matching(&VersionPattern::from(version), mode)?;
-        } else {
-            report.paragraph(format_args!(
-                "Use the `{op}` flag to install Unity version {ve}",
-                op = "--install-required".bold(),
-                ve = version.bold()
-            ));
-        }
+        report.paragraph(format_args!(
+            "Install Unity version {ve} with: {cmd}",
+            ve = version.bold(),
+            cmd = format_args!("ucom install{project_hint}").bold()
+        ));
     }
 
     Ok(())

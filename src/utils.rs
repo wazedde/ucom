@@ -10,6 +10,7 @@ pub mod cancel;
 pub mod content_cache;
 pub mod native_progress;
 pub mod path_ext;
+pub mod prompt;
 pub mod report;
 pub mod spawn_cmd;
 pub mod status_line;

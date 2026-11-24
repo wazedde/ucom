@@ -3,13 +3,13 @@ use crate::cli_build::BuildArguments;
 use crate::cli_cache::CacheArguments;
 use crate::cli_editor::EditorArguments;
 use crate::cli_info::InfoArguments;
+use crate::cli_install::InstallArguments;
 use crate::cli_list::ListArguments;
 use crate::cli_new::NewArguments;
 use crate::cli_open::OpenArguments;
 use crate::cli_run::RunArguments;
 use crate::cli_test::TestArguments;
 use crate::cli_updates::UpdatesArguments;
-use crate::unity::VersionPattern;
 use clap::ColorChoice;
 use std::path::PathBuf;
 
@@ -25,6 +25,17 @@ pub struct ProjectArg {
         default_value = "."
     )]
     pub dir: PathBuf,
+}
+
+impl ProjectArg {
+    /// The `-p` option for a suggested command: ` -p <dir>`, or nothing for the current directory.
+    pub fn hint(&self) -> String {
+        if self.dir == std::path::Path::new(".") {
+            String::new()
+        } else {
+            format!(" -p {}", self.dir.display())
+        }
+    }
 }
 
 /// How much ucom tells about what it does, from the global `--quiet` and `--verbose` flags.
@@ -94,20 +105,13 @@ pub enum Command {
     #[command(visible_alias = "ls")]
     List(ListArguments),
 
-    /// Install a specific Unity version.
-    #[command()]
-    Install {
-        /// Version to install (e.g., '2021.1.0f1'), or a pattern (e.g., '2023.1', '2022.3.*')
-        /// to install the latest matching version.
-        ///
-        /// Each given component must match as a whole number, so '2022.3.1' does not match
-        /// '2022.3.10f1'. Use '*' for wildcards.
-        #[arg(value_name = "VERSION")]
-        version: VersionPattern,
-    },
+    /// Install a Unity version. Shortcut for 'ucom editor install'.
+    ///
+    /// Opens Unity Hub to install it, after asking for confirmation (skip with -y).
+    #[command(visible_alias = "i")]
+    Install(InstallArguments),
 
     /// Display information about a Unity project.
-    #[command(visible_alias = "i")]
     Info(InfoArguments),
 
     /// Check for newer available Unity versions suitable for a project.

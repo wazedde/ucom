@@ -2,7 +2,6 @@ use anyhow::anyhow;
 use yansi::Paint;
 
 use crate::cli_updates::UpdatesArguments;
-use crate::commands::install_cmd::install_version;
 use crate::commands::output::Mark;
 use crate::commands::project_setup::ProjectSetup;
 use crate::commands::release_issue::report_error_description;
@@ -49,11 +48,7 @@ pub fn find_project_updates(
     if arguments.report {
         Ok(())
     } else {
-        handle_newer_release_installation(
-            arguments.install_latest,
-            &updates.newer_releases,
-            &report,
-        )
+        suggest_installing_the_latest(&updates.newer_releases, &arguments.project.hint(), &report)
     }
 }
 
@@ -86,30 +81,21 @@ fn download_and_print_release_notes(
     Ok(())
 }
 
-fn handle_newer_release_installation(
-    install_latest: bool,
+/// Suggests `ucom install --latest` if the newest release is not installed yet.
+fn suggest_installing_the_latest(
     releases: &SortedReleases,
+    project_hint: &str,
     report: &Report,
 ) -> anyhow::Result<()> {
-    if let Some(newer_release) = releases.iter().last() {
-        let is_installed = newer_release.version.is_editor_installed()?;
-        match (is_installed, install_latest) {
-            (false, true) => {
-                // There is a newer version available, and the user wants to install it.
-                report.blank_line();
-                install_version(newer_release)?;
-            }
-            (false, false) => {
-                // There is a newer version available, but the user has not requested installation.
-                report.blank_line();
-                report.paragraph(format!(
-                    "Use the `{}` flag to install Unity version {}",
-                    "--install-latest".bold(),
-                    newer_release.version.bold()
-                ));
-            }
-            _ => { /* The latest version is already installed. */ }
-        }
+    if let Some(newer_release) = releases.iter().last()
+        && !newer_release.version.is_editor_installed()?
+    {
+        report.blank_line();
+        report.paragraph(format!(
+            "Install Unity version {} with: {}",
+            newer_release.version.bold(),
+            format_args!("ucom install --latest{project_hint}").bold()
+        ));
     }
     Ok(())
 }
