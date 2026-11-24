@@ -1,7 +1,7 @@
 use crate::cli::ProjectArg;
 use clap::Args;
 
-use crate::cli_build::OpenTarget;
+use crate::cli_platform::Platform;
 use crate::unity::VersionPattern;
 
 #[derive(Args)]
@@ -17,7 +17,7 @@ pub struct OpenArguments {
 
     /// Set the active build target.
     #[arg(short = 't', long, value_name = "NAME")]
-    pub target: Option<OpenTarget>,
+    pub target: Option<Platform>,
 
     /// Wait for the Unity editor process to exit before the command returns.
     #[arg(short = 'w', long)]

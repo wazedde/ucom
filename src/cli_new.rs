@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use crate::cli_build::OpenTarget;
+use crate::cli_platform::Platform;
 use crate::templates::UnityTemplateFile;
 use clap::Args;
 
@@ -25,7 +25,7 @@ pub struct NewArguments {
 
     /// Set the initial active build target for the new project (e.g., win64, android).
     #[arg(short = 't', long, value_name = "NAME")]
-    pub target: Option<OpenTarget>,
+    pub target: Option<Platform>,
 
     /// Add a template file to the new project, as 'ucom add' does. Repeat it for more files
     /// (e.g., '--add builder-menu --add gitignore').

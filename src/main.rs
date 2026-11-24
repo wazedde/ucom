@@ -24,6 +24,7 @@ mod cli_install;
 mod cli_list;
 mod cli_new;
 mod cli_open;
+mod cli_platform;
 mod cli_run;
 mod cli_test;
 mod cli_updates;

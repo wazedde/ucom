@@ -9,9 +9,10 @@ use path_absolutize::Absolutize;
 
 use crate::cli::Verbosity;
 use crate::cli_build::{
-    BuildArguments, BuildMode, BuildOpenTarget, BuildOptions, BuildScriptTarget,
-    DEFAULT_BUILD_FUNCTION, InjectAction,
+    BuildArguments, BuildMode, BuildOptions, BuildScriptTarget, DEFAULT_BUILD_FUNCTION,
+    InjectAction,
 };
+use crate::cli_platform::Platform;
 use crate::commands::unity_command_builder::UnityCommandBuilder;
 use crate::unity::ProjectPath;
 use crate::utils::path_ext::PlatformConsistentPathExt;
@@ -52,6 +53,7 @@ pub(super) struct BuildPlan<'a> {
     pub(super) log_path: PathBuf,
     pub(super) options: BuildOptionFlags,
     pub(super) verbosity: Verbosity,
+    script_target: BuildScriptTarget,
 }
 
 impl<'a> BuildPlan<'a> {
@@ -62,6 +64,10 @@ impl<'a> BuildPlan<'a> {
         verbosity: Verbosity,
     ) -> anyhow::Result<Self> {
         let options = option_flags(args);
+        let script_target = args
+            .target
+            .build_script_target()
+            .ok_or_else(|| anyhow!("ucom cannot build for {}", args.target))?;
         Ok(Self {
             args,
             output_path: resolve_output_path(
@@ -73,12 +79,13 @@ impl<'a> BuildPlan<'a> {
             log_path: resolve_log_path(args.log_file.as_deref(), args.target, project)?,
             options,
             verbosity,
+            script_target,
         })
     }
 
     /// Returns the build target as the name of `UnityEditor.BuildTarget`.
-    pub(super) fn script_target(&self) -> BuildScriptTarget {
-        BuildScriptTarget::from(self.args.target)
+    pub(super) const fn script_target(&self) -> BuildScriptTarget {
+        self.script_target
     }
 
     /// Returns the C# build function, if one other than the default was given.
@@ -161,7 +168,7 @@ impl<'a> BuildPlan<'a> {
 /// `Logs` directory.
 fn resolve_log_path(
     log_file: Option<&Path>,
-    target: BuildOpenTarget,
+    target: Platform,
     project: &ProjectPath,
 ) -> anyhow::Result<PathBuf> {
     let log_file = log_file.map_or_else(|| format!("Build-{target}.log").into(), ToOwned::to_owned);
@@ -184,7 +191,7 @@ fn resolve_log_path(
 fn resolve_output_path(
     build_path: Option<&Path>,
     development: bool,
-    target: BuildOpenTarget,
+    target: Platform,
     project: &ProjectPath,
 ) -> anyhow::Result<PathBuf> {
     let output_dir = match build_path {

@@ -1,16 +1,15 @@
 use crate::cli::ProjectArg;
 use clap::{Args, ValueEnum};
-use strum::{AsRefStr, Display};
 
-use crate::cli_build::OpenTarget;
+use crate::cli_platform::{Platform, TestTarget};
 
 #[derive(Args)]
 pub struct TestArguments {
-    /// The primary mode or platform on which to run tests. Required.
-    /// This automatically determines the default build target for the test run
+    /// Where to run the tests: in the editor (editmode, playmode) or in a player for a platform.
+    /// This also sets the default build target for the test run
     /// (e.g., 'editmode' uses 'Standalone', 'macos' uses 'OSXUniversal').
     /// Use '--target' to override the default build target.
-    #[arg(value_enum, required = true)]
+    #[arg(value_name = "PLATFORM", value_parser = TestTarget::parser())]
     pub platform: TestTarget,
 
     #[command(flatten)]
@@ -21,7 +20,7 @@ pub struct TestArguments {
     /// Default is inferred from the selected test platform (e.g., Standalone for editmode/playmode).
     /// Useful for scenarios like running EditMode tests while the project's active target is set to iOS.
     #[arg(short = 't', long, value_name = "NAME")]
-    pub target: Option<OpenTarget>,
+    pub target: Option<Platform>,
 
     /// Control the level of detail for displaying test results in the console.
     #[arg(long = "results", value_name = "RESULTS", default_value = "all")]
@@ -64,54 +63,6 @@ pub struct TestArguments {
     /// Additional arguments to pass directly to the Unity editor executable running the tests.
     #[arg(last = true, value_name = "UNITY_ARGS")]
     pub args: Option<Vec<String>>,
-}
-
-/// Specifies the target environment or platform for running tests.
-#[derive(Display, AsRefStr, Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, ValueEnum)]
-#[allow(non_camel_case_types)]
-pub enum TestTarget {
-    /// Run tests directly within the Unity Editor environment.
-    #[value(name = "editmode")]
-    EditMode,
-    /// Run tests in Play Mode within the Unity Editor environment.
-    #[value(name = "playmode")]
-    PlayMode,
-    /// Run tests in a standalone player build for macOS.
-    #[value(name = "macos")]
-    StandaloneOSX,
-    /// Run tests in a standalone player build for Windows 32-bit.
-    #[value(name = "win32")]
-    StandaloneWindows,
-    /// Run tests in a standalone player build for Windows 64-bit.
-    #[value(name = "win64")]
-    StandaloneWindows64,
-    /// Run tests in a standalone player build for Linux 64-bit.
-    #[value(name = "linux64")]
-    StandaloneLinux64,
-    /// Run tests on an iOS device or simulator (requires additional setup).
-    #[value(name = "ios")]
-    iOS,
-    /// Run tests on an Android device or emulator (requires additional setup).
-    #[value(name = "android")]
-    Android,
-    /// Run tests in a WebGL player build.
-    #[value(name = "webgl")]
-    WebGL,
-}
-
-impl TestTarget {
-    pub const fn as_build_target(self) -> OpenTarget {
-        match self {
-            Self::EditMode | Self::PlayMode => OpenTarget::Standalone,
-            Self::StandaloneOSX => OpenTarget::OSXUniversal,
-            Self::StandaloneWindows => OpenTarget::Win,
-            Self::StandaloneWindows64 => OpenTarget::Win64,
-            Self::StandaloneLinux64 => OpenTarget::Linux64,
-            Self::iOS => OpenTarget::iOS,
-            Self::Android => OpenTarget::Android,
-            Self::WebGL => OpenTarget::WebGL,
-        }
-    }
 }
 
 /// How the Unity editor runs the tests.

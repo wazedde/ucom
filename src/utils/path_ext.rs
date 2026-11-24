@@ -40,15 +40,29 @@ pub trait PlatformConsistentPathExt {
         PathDisplay(self.normalized())
     }
 
-    /// Returns the normalized path for a suggested command: in double quotes when it contains
-    /// whitespace, so the command still works when pasted.
+    /// Returns the normalized path for a suggested command, quoted when a shell would otherwise
+    /// split or interpret it, so the command still works when pasted.
     fn command_arg(&self) -> String {
-        let path = self.normalized_display().to_string();
-        if path.chars().any(char::is_whitespace) {
-            format!("\"{path}\"")
-        } else {
-            path
-        }
+        shell_quoted(&self.normalized_display().to_string())
+    }
+}
+
+/// Characters a shell leaves alone in an unquoted argument.
+fn is_shell_safe(c: char) -> bool {
+    c.is_ascii_alphanumeric() || "_-./:@+=,".contains(c) || (cfg!(windows) && c == '\\')
+}
+
+/// Quotes `arg` for the platform's usual shell if it has characters that shell treats specially.
+/// On Unix in single quotes, with an embedded `'` written as `'\''`; on Windows in double quotes
+/// (Windows paths cannot contain `"`).
+fn shell_quoted(arg: &str) -> String {
+    if !arg.is_empty() && arg.chars().all(is_shell_safe) {
+        return arg.to_owned();
+    }
+    if cfg!(windows) {
+        format!("\"{arg}\"")
+    } else {
+        format!("'{}'", arg.replace('\'', "'\\''"))
     }
 }
 
@@ -80,9 +94,28 @@ mod tests {
     }
 
     #[test]
-    fn command_arg_quotes_a_path_with_whitespace() {
-        assert_eq!(Path::new("Game").command_arg(), "Game");
+    fn command_arg_leaves_a_plain_path_alone() {
+        assert_eq!(
+            Path::new("Games/My-Game_2").command_arg(),
+            "Games/My-Game_2"
+        );
+    }
+
+    #[test]
+    #[cfg(not(target_os = "windows"))]
+    fn command_arg_quotes_shell_characters_on_unix() {
+        assert_eq!(Path::new("My Game").command_arg(), "'My Game'");
+        assert_eq!(Path::new("Foo&Bar").command_arg(), "'Foo&Bar'");
+        assert_eq!(Path::new("a$b").command_arg(), "'a$b'");
+        assert_eq!(Path::new("It's").command_arg(), "'It'\\''s'");
+    }
+
+    #[test]
+    #[cfg(target_os = "windows")]
+    fn command_arg_quotes_shell_characters_on_windows() {
         assert_eq!(Path::new("My Game").command_arg(), "\"My Game\"");
+        assert_eq!(Path::new("Foo&Bar").command_arg(), "\"Foo&Bar\"");
+        assert_eq!(Path::new(r"C:\Games\Foo").command_arg(), r"C:\Games\Foo");
     }
 
     #[test]

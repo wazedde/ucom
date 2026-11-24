@@ -179,15 +179,12 @@ impl TestArguments {
             .with_project_path(project.to_path_buf())
             .add_arg("-runTests")
             .add_arg("-testPlatform")
-            .add_arg(self.platform.as_ref())
+            .add_arg(self.platform.test_platform())
             .batch_mode(self.mode == TestMode::Batch);
 
         // Set build target
-        if let Some(target) = self.target {
-            builder = builder.with_build_target(target);
-        } else {
-            builder = builder.with_build_target(self.platform.as_build_target());
-        }
+        builder =
+            builder.with_build_target(self.target.unwrap_or(self.platform.default_build_target()));
 
         // Add forget project path flag if needed
         if self.forget_project_path {

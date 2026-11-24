@@ -2,17 +2,23 @@ use std::path::PathBuf;
 
 use crate::cli::ProjectArg;
 use clap::{Args, ValueEnum};
+
+use crate::cli_platform::Platform;
 use serde::Serialize;
-use strum::{AsRefStr, Display};
+use strum::AsRefStr;
 
 /// The build method provided by the ucom build script (`UnityBuilder.cs`).
 pub const DEFAULT_BUILD_FUNCTION: &str = "Ucom.UnityBuilder.Build";
 
 #[derive(Args, Debug)]
 pub struct BuildArguments {
-    /// Target platform to build the project for (e.g., win64, android, webgl). Required.
-    #[arg(value_enum, env = crate::cli::ENV_BUILD_TARGET)]
-    pub target: BuildOpenTarget,
+    /// Target platform to build the project for (e.g., win64, android, webgl).
+    #[arg(
+        value_name = "PLATFORM",
+        value_parser = Platform::buildable(),
+        env = crate::cli::ENV_BUILD_TARGET
+    )]
+    pub target: Platform,
 
     #[command(flatten)]
     pub project: ProjectArg,
@@ -170,71 +176,8 @@ pub enum BuildMode {
     Editor,
 }
 
-/// Represents the active build target platform setting within the Unity Editor.
-#[derive(Display, AsRefStr, Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, ValueEnum)]
-#[allow(non_camel_case_types)]
-pub enum OpenTarget {
-    /// Generic Standalone target (platform determined by editor context).
-    Standalone,
-    /// Standalone Windows 32-bit.
-    #[value(name = "win32")]
-    Win,
-    /// Standalone Windows 64-bit.
-    #[value(name = "win64")]
-    Win64,
-    /// Standalone macOS (Universal Binary).
-    #[value(name = "macos")]
-    OSXUniversal,
-    /// Standalone Linux 64-bit.
-    #[value(name = "linux64")]
-    Linux64,
-    /// Apple iOS.
-    #[value(name = "ios")]
-    iOS,
-    /// Google Android.
-    #[value(name = "android")]
-    Android,
-    /// WebGL.
-    #[value(name = "webgl")]
-    WebGL,
-    /// Universal Windows Platform.
-    #[value(name = "winstore")]
-    WindowsStoreApps,
-    /// Apple tvOS.
-    #[value(name = "tvos")]
-    tvOS,
-}
-
-/// Specifies the target platform for the 'build' command.
-#[derive(Display, AsRefStr, Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, ValueEnum)]
-#[allow(non_camel_case_types)]
-pub enum BuildOpenTarget {
-    /// Build for Windows 32-bit.
-    #[value(name = "win32")]
-    Win,
-    /// Build for Windows 64-bit.
-    #[value(name = "win64")]
-    Win64,
-    /// Build for macOS (Universal Binary).
-    #[value(name = "macos")]
-    OSXUniversal,
-    /// Build for Linux 64-bit.
-    #[value(name = "linux64")]
-    Linux64,
-    /// Build for Apple iOS (generates an Xcode project).
-    #[value(name = "ios")]
-    iOS,
-    /// Build for Google Android (generates APK/AAB or Gradle project).
-    #[value(name = "android")]
-    Android,
-    /// Build for WebGL.
-    #[value(name = "webgl")]
-    WebGL,
-    // Note: Add other buildable targets like UWP, tvOS if supported by the build script.
-}
-
 /// Internal enum representing UnityEditor.BuildTarget, used by the build script.
-/// Maps from the user-facing BuildOpenTarget. Serializes as the `BuildTarget` name.
+/// `Platform::build_script_target` maps to it. Serializes as the `BuildTarget` name.
 #[derive(AsRefStr, Debug, Copy, Clone, PartialEq, Eq, Serialize)]
 #[allow(non_camel_case_types)]
 pub enum BuildScriptTarget {
@@ -252,20 +195,6 @@ pub enum BuildScriptTarget {
     Android,
     /// UnityEditor.BuildTarget.WebGL
     WebGL,
-}
-
-impl From<BuildOpenTarget> for BuildScriptTarget {
-    fn from(target: BuildOpenTarget) -> Self {
-        match target {
-            BuildOpenTarget::Win => Self::StandaloneWindows,
-            BuildOpenTarget::Win64 => Self::StandaloneWindows64,
-            BuildOpenTarget::OSXUniversal => Self::StandaloneOSX, // Assumes Universal mapping
-            BuildOpenTarget::Linux64 => Self::StandaloneLinux64,
-            BuildOpenTarget::iOS => Self::iOS,
-            BuildOpenTarget::Android => Self::Android,
-            BuildOpenTarget::WebGL => Self::WebGL,
-        }
-    }
 }
 
 /// Flags corresponding to UnityEditor.BuildOptions, controlling build characteristics.
