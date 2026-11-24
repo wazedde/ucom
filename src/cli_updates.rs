@@ -13,6 +13,6 @@ pub struct UpdatesArguments {
     pub install_latest: bool,
 
     /// Generate a Markdown report of applicable release notes.
-    #[arg(short = 'r', long)]
+    #[arg(long)]
     pub report: bool,
 }

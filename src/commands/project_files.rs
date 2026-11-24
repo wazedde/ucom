@@ -1,12 +1,22 @@
 //! Adding ucom's template files to a Unity project.
 
+use crate::commands::builder_script::PERSISTENT_BUILD_SCRIPT_ROOT;
 use crate::commands::output::INDENT;
 use crate::templates::UnityTemplateFile;
 use crate::utils::path_ext::PlatformConsistentPathExt;
 use crate::utils::warn_non_fatal;
 use anyhow::{Context, anyhow};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+/// The directory, relative to the project root, that a template file is added to.
+pub fn template_destination(template: UnityTemplateFile) -> PathBuf {
+    if template.is_builder_script() {
+        PathBuf::from(PERSISTENT_BUILD_SCRIPT_ROOT)
+    } else {
+        PathBuf::new()
+    }
+}
 
 /// Adds the given file to the project.
 pub fn add_file_to_project(

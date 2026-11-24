@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 
 use crate::cli_build::OpenTarget;
+use crate::templates::UnityTemplateFile;
 use clap::Args;
 
 use crate::unity::VersionPattern;
@@ -26,11 +27,13 @@ pub struct NewArguments {
     #[arg(short = 't', long, value_name = "NAME")]
     pub target: Option<OpenTarget>,
 
-    /// Add helper scripts ('UnityBuilder.cs', 'EditorMenu.cs') for building via ucom or the Editor menu.
+    /// Add a template file to the new project, as 'ucom add' does. Repeat it for more files
+    /// (e.g., '--add builder-menu --add gitignore').
     ///
-    /// Files are placed in 'Assets/Plugins/Ucom/Editor/'.
-    #[arg(long)]
-    pub add_builder_menu: bool,
+    /// 'builder-menu' also adds 'builder'. Git setup adds 'gitignore' (and 'gitattributes' with
+    /// --lfs) without this option. With Git, 'gitattributes' needs --lfs.
+    #[arg(long = "add", value_name = "TEMPLATE", value_enum)]
+    pub templates: Vec<UnityTemplateFile>,
 
     /// Initialize a Git repository, configure Git LFS, and add a Unity-specific '.gitattributes' file.
     #[arg(long = "lfs")]
@@ -45,7 +48,7 @@ pub struct NewArguments {
     pub wait: bool,
 
     /// Automatically close the Unity editor immediately after the project creation process finishes.
-    #[arg(short = 'Q', long)]
+    #[arg(long)]
     pub quit: bool,
 
     /// Suppress informational messages from ucom during project creation.

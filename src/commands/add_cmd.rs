@@ -1,31 +1,26 @@
-use std::path::PathBuf;
-
 use anyhow::bail;
 
 use crate::cli_add::AddArguments;
-use crate::commands::builder_script::{PERSISTENT_BUILD_SCRIPT_ROOT, ensure_builder_supports};
+use crate::commands::builder_script::ensure_builder_supports;
 use crate::commands::output::INDENT;
-use crate::commands::project_files::add_file_to_project;
+use crate::commands::project_files::{add_file_to_project, template_destination};
 use crate::templates::UnityTemplateFile;
 use crate::unity::project::ProjectPath;
 use crate::utils::path_ext::PlatformConsistentPathExt;
 use crate::utils::warn_non_fatal;
 
 pub fn add_to_project(args: &AddArguments) -> anyhow::Result<()> {
-    if args.display_content {
+    if args.print {
         println!("{}", args.template.as_asset().content);
         return Ok(());
     }
 
     let project = ProjectPath::from_dir(&args.project_dir)?;
 
-    let destination_dir = match args.template {
-        UnityTemplateFile::Builder | UnityTemplateFile::BuilderMenu => {
-            ensure_builder_supports(project.unity_version()?)?;
-            PathBuf::from(PERSISTENT_BUILD_SCRIPT_ROOT)
-        }
-        UnityTemplateFile::GitIgnore | UnityTemplateFile::GitAttributes => PathBuf::default(),
-    };
+    if args.template.is_builder_script() {
+        ensure_builder_supports(project.unity_version()?)?;
+    }
+    let destination_dir = template_destination(args.template);
 
     let full_path = project
         .join(&destination_dir)

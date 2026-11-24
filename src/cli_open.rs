@@ -26,7 +26,7 @@ pub struct OpenArguments {
     pub wait: bool,
 
     /// Automatically close the Unity editor after the project load completes.
-    #[arg(short = 'Q', long)]
+    #[arg(long)]
     pub quit: bool,
 
     /// Suppress informational messages from ucom before launching Unity.

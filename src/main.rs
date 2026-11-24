@@ -6,7 +6,8 @@ use crate::commands::{
 use crate::style_definitions::{Styled, Tone};
 use crate::unity::release_api::UpdatePolicy;
 use anyhow::Context;
-use clap::{ColorChoice, CommandFactory, FromArgMatches};
+use clap::{ColorChoice, CommandFactory, FromArgMatches, ValueEnum};
+use std::ffi::OsString;
 use std::io::IsTerminal;
 use std::process::ExitCode;
 use utils::{ReportedFailure, cancel};
@@ -36,14 +37,13 @@ fn main() -> ExitCode {
     cancel::install_handler();
 
     // Errors go to stderr, so whether they are coloured depends on stderr, not stdout.
-    let colour = colour_allowed(cli.no_color);
-    let forced = colour_forced();
+    let env = ColourEnv::from_env();
     yansi::whenever(colour_condition(
-        colour,
-        forced,
+        cli.color,
+        env,
         std::io::stdout().is_terminal(),
     ));
-    let error_colour = colour_condition(colour, forced, std::io::stderr().is_terminal());
+    let error_colour = colour_condition(cli.color, env, std::io::stderr().is_terminal());
 
     match run(cli) {
         Ok(()) => ExitCode::SUCCESS,
@@ -66,55 +66,82 @@ fn main() -> ExitCode {
     }
 }
 
-/// Parses the command line as `Cli::parse` does, but without colour in clap's own help and error
-/// messages when `--no-color` is given.
+/// Parses the command line as `Cli::parse` does, but with `--color` applied to clap's own help and
+/// error messages, which are written before `--color` is known from the parsed arguments.
 ///
-/// Clap follows `NO_COLOR` and `CLICOLOR_FORCE` as ucom does. It also turns colour off for
-/// `CLICOLOR=0` and `TERM=dumb`, which ucom's own output does not.
+/// With `--color auto`, clap follows `NO_COLOR` and `CLICOLOR_FORCE` as ucom does. It also turns
+/// colour off for `CLICOLOR=0` and `TERM=dumb`, which ucom's own output does not.
 fn parse_cli() -> Cli {
     let mut command = Cli::command();
-    if no_color_flag_in(std::env::args_os().skip(1)) {
-        command = command.color(ColorChoice::Never);
+    if let Some(choice) = color_choice_in(std::env::args_os().skip(1)) {
+        command = command.color(choice);
     }
     Cli::from_arg_matches(&command.get_matches()).unwrap_or_else(|e| e.exit())
 }
 
-/// Whether the arguments, without the program name, hold `--no-color` or `-n`. It is a
-/// top-level flag, so only the flags in front of the subcommand count.
-fn no_color_flag_in(args: impl IntoIterator<Item = std::ffi::OsString>) -> bool {
-    args.into_iter()
-        .map_while(|arg| arg.into_string().ok().filter(|arg| arg.starts_with('-')))
-        .any(|arg| arg == "--no-color" || (!arg.starts_with("--") && arg[1..].contains('n')))
+/// The value of `--color` in the arguments, without the program name, as clap will read it. It may
+/// appear once before and once after the subcommand, and then the later one counts; clap rejects
+/// other repeats. After `--`, the arguments belong to Unity. `None` when it is missing or not a
+/// valid value; clap reports the latter.
+fn color_choice_in(args: impl IntoIterator<Item = OsString>) -> Option<ColorChoice> {
+    let mut args = args
+        .into_iter()
+        .map(|arg| arg.to_string_lossy().into_owned());
+    let mut choice = None;
+    while let Some(arg) = args.next() {
+        if arg == "--" {
+            break;
+        }
+        let value = if arg == "--color" {
+            args.next()
+        } else {
+            arg.strip_prefix("--color=").map(ToOwned::to_owned)
+        };
+        if let Some(value) = value {
+            choice = ColorChoice::from_str(&value, false).ok();
+        }
+    }
+    choice
 }
 
-/// When yansi may colour a stream: never without colour, always when it is forced, otherwise only
-/// on a terminal. A terminal gets `DEFAULT`, not `ALWAYS`: on Windows it first switches the
-/// console to ANSI mode and leaves colour off if that fails. Forced colour gets `ALWAYS`, since
-/// a pipe or file has no console mode to switch.
-fn colour_condition(allowed: bool, forced: bool, is_terminal: bool) -> yansi::Condition {
-    match (allowed, forced, is_terminal) {
-        (false, _, _) => yansi::Condition::NEVER,
-        (true, true, _) => yansi::Condition::ALWAYS,
-        (true, false, true) => yansi::Condition::DEFAULT,
-        (true, false, false) => yansi::Condition::NEVER,
+/// The environment variables that `--color auto` follows.
+#[derive(Clone, Copy, Default)]
+struct ColourEnv {
+    /// `NO_COLOR` is set to a non-empty value (<https://no-color.org>).
+    no_color: bool,
+    /// `CLICOLOR_FORCE` is set to a non-empty value (<https://bixense.com/clicolors/>), the same
+    /// rule clap uses.
+    force: bool,
+}
+
+impl ColourEnv {
+    fn from_env() -> Self {
+        let set = |name| std::env::var_os(name).is_some_and(|value| !value.is_empty());
+        Self {
+            no_color: set("NO_COLOR"),
+            force: set("CLICOLOR_FORCE"),
+        }
     }
 }
 
-/// Whether colour is forced even when the output is not a terminal: the `CLICOLOR_FORCE`
-/// environment variable is set to a non-empty value (<https://bixense.com/clicolors/>), the
-/// same rule clap uses. `--no-color` and `NO_COLOR` still turn colour off.
-fn colour_forced() -> bool {
-    std::env::var_os("CLICOLOR_FORCE").is_some_and(|value| !value.is_empty())
-}
-
-/// Whether colour may be used at all: not with `--no-color`, nor when the `NO_COLOR`
-/// environment variable is set to a non-empty value (<https://no-color.org>).
-fn colour_allowed(no_color_flag: bool) -> bool {
-    colour_allowed_by(no_color_flag, std::env::var_os("NO_COLOR").as_deref())
-}
-
-fn colour_allowed_by(no_color_flag: bool, no_color_env: Option<&std::ffi::OsStr>) -> bool {
-    !no_color_flag && no_color_env.is_none_or(std::ffi::OsStr::is_empty)
+/// When yansi may colour a stream. `auto` colours a terminal unless `NO_COLOR` is set, and a pipe
+/// or file only when `CLICOLOR_FORCE` is set. `always` and `never` ignore both variables: a
+/// command-line flag overrides the environment.
+///
+/// A terminal gets `DEFAULT`, not `ALWAYS`: on Windows it first switches the console to ANSI mode
+/// and leaves colour off if that fails. A pipe or file gets `ALWAYS`, since it has no console
+/// mode to switch.
+fn colour_condition(choice: ColorChoice, env: ColourEnv, is_terminal: bool) -> yansi::Condition {
+    let colour = match choice {
+        ColorChoice::Never => false,
+        ColorChoice::Always => true,
+        ColorChoice::Auto => !env.no_color && (env.force || is_terminal),
+    };
+    match (colour, is_terminal) {
+        (false, _) => yansi::Condition::NEVER,
+        (true, true) => yansi::Condition::DEFAULT,
+        (true, false) => yansi::Condition::ALWAYS,
+    }
 }
 
 /// Formats an error as returning it from `main` would (`Error: ...`, then `Caused by:` and the
@@ -137,7 +164,7 @@ fn run(cli: Cli) -> anyhow::Result<()> {
 
     match command {
         Command::List(arguments) => {
-            let mode = if arguments.force {
+            let mode = if arguments.refresh {
                 UpdatePolicy::ForceRefresh
             } else {
                 UpdatePolicy::Incremental
@@ -195,46 +222,76 @@ mod tests {
     }
 
     #[test]
-    fn no_color_turns_colour_off_unless_empty() {
-        use std::ffi::OsStr;
+    fn auto_colour_follows_the_terminal_and_the_environment() {
+        use yansi::Condition;
+        let auto = |no_color, force, terminal| {
+            colour_condition(ColorChoice::Auto, ColourEnv { no_color, force }, terminal)
+        };
 
-        assert!(colour_allowed_by(false, None));
-        assert!(!colour_allowed_by(false, Some(OsStr::new("1"))));
-        // An empty value does not count, as https://no-color.org specifies.
-        assert!(colour_allowed_by(false, Some(OsStr::new(""))));
-        assert!(!colour_allowed_by(true, None));
-    }
-
-    /// `no_color_flag_in` assumes the only top-level short flags are `-n`, `-h` and `-V`, and
-    /// that no top-level argument takes a value. A new one would need a change there.
-    #[test]
-    fn no_color_flag_scan_matches_the_top_level_arguments() {
-        let mut command = Cli::command();
-        command.build();
-        for arg in command.get_arguments() {
-            let id = arg.get_id();
-            assert!(
-                matches!(arg.get_short(), None | Some('n' | 'h' | 'V')),
-                "update no_color_flag_in for the short flag of `{id}`"
-            );
-            assert!(
-                !arg.get_action().takes_values(),
-                "update no_color_flag_in for `{id}`, which takes a value"
-            );
-        }
+        assert_eq!(auto(false, false, true), Condition::DEFAULT);
+        assert_eq!(auto(false, false, false), Condition::NEVER);
+        assert_eq!(auto(false, true, false), Condition::ALWAYS);
+        // NO_COLOR wins over CLICOLOR_FORCE.
+        assert_eq!(auto(true, true, true), Condition::NEVER);
     }
 
     #[test]
-    fn no_color_flag_counts_only_in_front_of_the_subcommand() {
-        let found = |args: &[&str]| no_color_flag_in(args.iter().map(std::ffi::OsString::from));
+    fn always_and_never_ignore_the_environment() {
+        use yansi::Condition;
+        let both = ColourEnv {
+            no_color: true,
+            force: true,
+        };
 
-        assert!(found(&["--no-color", "list"]));
-        assert!(found(&["-n", "list"]));
-        assert!(found(&["-nh"]));
-        assert!(!found(&["list"]));
-        // After the subcommand, `-n` and `--no-color` belong to it or to Unity.
-        assert!(!found(&["new", "-n", "MyProject"]));
-        assert!(!found(&["run", "--", "--no-color"]));
+        assert_eq!(
+            colour_condition(ColorChoice::Always, both, true),
+            Condition::DEFAULT
+        );
+        assert_eq!(
+            colour_condition(ColorChoice::Always, both, false),
+            Condition::ALWAYS
+        );
+        assert_eq!(
+            colour_condition(ColorChoice::Never, ColourEnv::default(), true),
+            Condition::NEVER
+        );
+    }
+
+    #[test]
+    fn color_choice_is_found_anywhere_before_the_unity_arguments() {
+        let found = |args: &[&str]| color_choice_in(args.iter().map(OsString::from));
+
+        assert_eq!(
+            found(&["--color", "never", "list"]),
+            Some(ColorChoice::Never)
+        );
+        assert_eq!(
+            found(&["list", "--color=always"]),
+            Some(ColorChoice::Always)
+        );
+        assert_eq!(
+            found(&["--color", "never", "list", "--color", "always"]),
+            Some(ColorChoice::Always)
+        );
+        assert_eq!(found(&["list"]), None);
+        assert_eq!(found(&["--color", "blue"]), None);
+        // After `--`, the arguments belong to Unity.
+        assert_eq!(
+            found(&["run", "-u", "6000", "--", "--color", "never"]),
+            None
+        );
+    }
+
+    #[test]
+    fn color_is_accepted_after_the_subcommand() {
+        use clap::Parser;
+        let cli = Cli::try_parse_from(["ucom", "list", "--color", "never"]).unwrap();
+        assert_eq!(cli.color, ColorChoice::Never);
+    }
+
+    #[test]
+    fn the_command_line_definition_is_valid() {
+        Cli::command().debug_assert();
     }
 
     #[test]

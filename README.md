@@ -123,7 +123,7 @@ Flags:
 Not applicable when building via the open editor:
 
 - `--mode` and `--inject` - The build runs in the open editor, which needs the persistent build script
-- `--build-function` and extra Unity arguments after `--` - Not supported over IPC; ucom prints a warning when
+- `--method` and extra Unity arguments after `--` - Not supported over IPC; ucom prints a warning when
   they are set
 
 ## Build Options
@@ -142,12 +142,12 @@ Not applicable when building via the open editor:
 ### Common Flags
 
 - `-d, --development` - Development build
-- `-r, --run` - Run after build
-- `-S, --show` - Open output folder
-- `-D, --debugging` - Enable remote debugging
-- `-p, --profiling` - Enable profiler
+- `--run` - Run after build
+- `--show` - Open output folder
+- `--debugging` - Enable remote debugging
+- `--profiling` - Enable profiler
 - `-o, --output <DIR>` - Custom output path
-- `-t, --type <release|debug>` - Build type subdirectory
+- Without `-o`, builds go to `Builds/Release/<target>`, or `Builds/Debug/<target>` for a development build
 
 ### Build Options
 
@@ -177,8 +177,8 @@ Available options: `Development`, `AllowDebugging`, `ConnectWithProfiler`, `Show
 
 ### Flags
 
-- `-r, --show-results <all|errors|none>` - Result detail level
-- `--no-batch-mode` - Run with graphics (may show UI popups)
+- `--results <all|errors|none>` - Result detail level
+- `--mode <batch|editor>` - `editor` runs with a window and graphics (dialogs can interrupt the run)
 - `-t, --target <PLATFORM>` - Override build target
 
 ## Environment Variables
@@ -186,6 +186,10 @@ Available options: `Development`, `AllowDebugging`, `ConnectWithProfiler`, `Show
 - `UCOM_EDITOR_DIR` - Override Unity editor installation path
 - `UCOM_BUILD_TARGET` - Default build target
 - `UCOM_PACKAGE_LEVEL` - Package info detail level (none, no-unity, inc-unity, all)
+- `NO_COLOR` - Non-empty: no colour with `--color auto` (the default)
+- `CLICOLOR_FORCE` - Non-empty: colour also in pipes and files with `--color auto`; `NO_COLOR` still wins
+
+`--color always` and `--color never` override both variables.
 
 ## Additional Commands
 
@@ -204,7 +208,7 @@ ucom cache clear                                   # Clear cached release data
 ucom cache list                                    # List cached files
 ```
 
-Release data and release notes are cached and refreshed after one hour. Use `ucom list -f` to force a full refresh of
+Release data and release notes are cached and refreshed after one hour. Use `ucom list --refresh` to force a full refresh of
 the release data. A cache file that cannot be parsed is discarded and downloaded again when needed. If the cache
 directory is not writable, ucom continues without caching and prints a warning.
 
@@ -235,7 +239,7 @@ Most commands have short aliases:
 - Git required for `ucom new` with version control
 - iOS builds export Xcode project but don't compile it
 - Editor IPC builds require `UnityBuilder.cs` in project
-- The build script (`UnityBuilder.cs`, `EditorMenu.cs`) requires Unity 2021.3 or newer; `build`, `add builder`, `add builder-menu` and `new --add-builder-menu` refuse older versions, except batch builds with `--inject off` and your own `--build-function`
+- The build script (`UnityBuilder.cs`, `EditorMenu.cs`) requires Unity 2021.3 or newer; `build`, `add builder`, `add builder-menu` and `new --add builder-menu` refuse older versions, except batch builds with `--inject off` and your own `--method`
 
 ## Help
 

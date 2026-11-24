@@ -106,10 +106,10 @@ real-unity:
     "$ucom" add builder --force "$project"
 
     echo "== Batch build ($target)"
-    "$ucom" build "$target" "$project" -q -o "$out/build" -l "$out/build.log"
+    "$ucom" build "$target" "$project" -q -o "$out/build" --log-file "$out/build.log"
 
     echo "== Batch build with a failing pre-build hook (must fail because of the hook)"
-    if output=$("$ucom" build "$target" "$project" -q -o "$out/hook" -l "$out/hook.log" \
+    if output=$("$ucom" build "$target" "$project" -q -o "$out/hook" --log-file "$out/hook.log" \
         --build-args fail 2>&1); then
         echo "Expected the build to fail" >&2; exit 1
     fi
@@ -118,16 +118,16 @@ real-unity:
     fi
 
     echo "== EditMode tests without the Failing category"
-    "$ucom" test editmode "$project" -r errors --categories '!Failing'
+    "$ucom" test editmode "$project" --results errors --categories '!Failing'
 
     echo "== EditMode tests in the Failing category (must exit with 2)"
     status=0
-    "$ucom" test editmode "$project" -r errors --categories Failing || status=$?
+    "$ucom" test editmode "$project" --results errors --categories Failing || status=$?
     if [ "$status" -ne 2 ]; then
         echo "Expected exit code 2, got $status" >&2; exit 1
     fi
 
     echo "== PlayMode tests"
-    "$ucom" test playmode "$project" -r errors
+    "$ucom" test playmode "$project" --results errors
 
     echo "== All real Unity checks passed"

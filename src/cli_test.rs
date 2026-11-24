@@ -26,15 +26,12 @@ pub struct TestArguments {
     pub target: Option<OpenTarget>,
 
     /// Control the level of detail for displaying test results in the console.
-    #[arg(short = 'r', long, value_name = "RESULTS", default_value = "all")]
+    #[arg(long = "results", value_name = "RESULTS", default_value = "all")]
     pub show_results: ShowResults,
 
-    /// Run tests with the Unity Editor's graphics device enabled (not in batch mode).
-    ///
-    /// Disabling batch mode may be necessary for tests requiring graphics
-    /// but allows UI popups which can interrupt automated runs.
-    #[arg(long)]
-    pub no_batch_mode: bool,
+    /// How to run the Unity editor for the tests.
+    #[arg(long, value_name = "MODE", default_value = "batch")]
+    pub mode: TestMode,
 
     /// Prevent the project path from being added to the Unity Hub/Launcher's history.
     #[arg(long)]
@@ -121,6 +118,16 @@ impl TestTarget {
             Self::WebGL => OpenTarget::WebGL,
         }
     }
+}
+
+/// How the Unity editor runs the tests.
+#[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, ValueEnum)]
+pub enum TestMode {
+    /// Run the editor in batch mode, without a window (default).
+    Batch,
+    /// Run the editor with a window and graphics. Some graphics tests need this, but dialogs can
+    /// interrupt the run.
+    Editor,
 }
 
 /// Controls the verbosity of test result output.

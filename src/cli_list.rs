@@ -16,9 +16,9 @@ pub struct ListArguments {
     #[arg(short = 'u', long = "unity", value_name = "VERSION")]
     pub version_filter: Option<VersionPattern>,
 
-    /// Force download of release data from the Unity API, bypassing cache.
-    #[arg(short = 'f', long)]
-    pub force: bool,
+    /// Download the release data from the Unity API again, ignoring the cache.
+    #[arg(long)]
+    pub refresh: bool,
 }
 
 #[derive(Debug, Display, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, ValueEnum)]

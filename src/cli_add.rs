@@ -15,16 +15,16 @@ pub struct AddArguments {
         value_name = "DIRECTORY",
         value_hint = clap::ValueHint::DirPath,
         default_value = ".",
-        conflicts_with = "display_content"
+        conflicts_with = "print"
     )]
     pub project_dir: PathBuf,
 
     /// Overwrite the target file if it already exists in the project directory.
     /// For builder-menu, this also overwrites the builder script it requires.
-    #[arg(short = 'f', long, conflicts_with = "display_content")]
+    #[arg(short = 'f', long, conflicts_with = "print")]
     pub force: bool,
 
     /// Print the content of the selected template file to standard output instead of writing it to the project.
-    #[arg(short = 'c', long)]
-    pub display_content: bool,
+    #[arg(long)]
+    pub print: bool,
 }

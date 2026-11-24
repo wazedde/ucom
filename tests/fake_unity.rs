@@ -68,7 +68,7 @@ fn batch_build_succeeds_and_removes_the_injected_script() {
             &env.project_arg(),
             "-o",
             &env.path_arg("out"),
-            "-l",
+            "--log-file",
             &env.path_arg("build.log"),
         ])
         .env(FAKE_MODE, "batch")
@@ -77,7 +77,7 @@ fn batch_build_succeeds_and_removes_the_injected_script() {
 
     assert_success(&output);
     assert_contains(&stdout(&output), "Succeeded building");
-    // The fake writes its arguments to the log, which ucom must have kept at the -l path.
+    // The fake writes its arguments to the log, which ucom must have kept at the --log-file path.
     let log = fs::read_to_string(env.root.join("build.log")).unwrap();
     assert_contains(&log, "-batchmode");
     assert_contains(&log, "UnityBuilder.Build");
@@ -99,7 +99,7 @@ fn editor_build_succeeds_and_moves_the_log() {
             &env.project_arg(),
             "-o",
             &env.path_arg("out"),
-            "-l",
+            "--log-file",
             &env.path_arg("build.log"),
         ])
         .output()

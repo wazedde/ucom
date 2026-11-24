@@ -9,8 +9,10 @@ pub enum UnityTemplateFile {
     /// Adds 'EditorMenu.cs', which includes the 'Builder' functionality and adds build commands to the Unity Editor menu.
     BuilderMenu,
     /// Adds a standard '.gitignore' file tailored for Unity projects.
+    #[value(name = "gitignore")]
     GitIgnore,
     /// Adds a standard '.gitattributes' file tailored for Unity projects, often used with Git LFS.
+    #[value(name = "gitattributes")]
     GitAttributes,
 }
 
@@ -21,6 +23,11 @@ pub struct TemplateAsset {
 }
 
 impl UnityTemplateFile {
+    /// Whether this is one of the builder scripts, which need a supported Unity version.
+    pub const fn is_builder_script(self) -> bool {
+        matches!(self, Self::Builder | Self::BuilderMenu)
+    }
+
     pub const fn as_asset(self) -> TemplateAsset {
         match self {
             Self::Builder => TemplateAsset {

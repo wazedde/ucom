@@ -6,7 +6,7 @@ use anyhow::bail;
 use chrono::Local;
 use uuid::Uuid;
 
-use crate::cli_test::{ShowResults, TestArguments};
+use crate::cli_test::{ShowResults, TestArguments, TestMode};
 use crate::commands::output::INDENT;
 use crate::commands::project_setup::ProjectSetup;
 use crate::commands::unity_command_builder::UnityCommandBuilder;
@@ -167,7 +167,7 @@ impl TestArguments {
             .add_arg("-runTests")
             .add_arg("-testPlatform")
             .add_arg(self.platform.as_ref())
-            .batch_mode(self.no_batch_mode);
+            .batch_mode(self.mode == TestMode::Batch);
 
         // Set build target
         if let Some(target) = self.target {

@@ -9,6 +9,7 @@ use crate::cli_run::RunArguments;
 use crate::cli_test::TestArguments;
 use crate::cli_updates::UpdatesArguments;
 use crate::unity::VersionPattern;
+use clap::ColorChoice;
 
 pub const ENV_BUILD_TARGET: &str = "UCOM_BUILD_TARGET";
 pub const ENV_PACKAGE_LEVEL: &str = "UCOM_PACKAGE_LEVEL";
@@ -18,9 +19,11 @@ pub const ENV_PACKAGE_LEVEL: &str = "UCOM_PACKAGE_LEVEL";
 #[command(author, version, about)]
 #[command(arg_required_else_help = true)]
 pub struct Cli {
-    /// Suppress colored output in the terminal. Setting the NO_COLOR environment variable does the same.
-    #[arg(long, short = 'n')]
-    pub no_color: bool,
+    /// When to use colour. 'auto' colours a terminal unless the NO_COLOR environment variable is
+    /// set, and also a pipe or file when CLICOLOR_FORCE is set. 'always' and 'never' ignore both
+    /// variables.
+    #[arg(long, value_name = "WHEN", default_value = "auto", global = true)]
+    pub color: ColorChoice,
 
     #[command(subcommand)]
     pub command: Option<Command>,
@@ -77,7 +80,7 @@ pub enum Command {
 
     /// Manage the download cache for Unity release data.
     ///
-    /// Cached files are refreshed after one hour. Use `ucom list -f` to force a full
+    /// Cached files are refreshed after one hour. Use `ucom list --refresh` to force a full
     /// refresh of the release data, or `ucom cache clear` to remove all cached files.
     /// If the cache cannot be written, ucom continues without it and prints a warning.
     #[command()]

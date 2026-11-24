@@ -8,7 +8,7 @@ use anyhow::{anyhow, bail};
 use path_absolutize::Absolutize;
 
 use crate::cli_build::{
-    BuildArguments, BuildMode, BuildOpenTarget, BuildOptions, BuildOutputType, BuildScriptTarget,
+    BuildArguments, BuildMode, BuildOpenTarget, BuildOptions, BuildScriptTarget,
     DEFAULT_BUILD_FUNCTION, InjectAction,
 };
 use crate::commands::unity_command_builder::UnityCommandBuilder;
@@ -55,16 +55,17 @@ pub(super) struct BuildPlan<'a> {
 impl<'a> BuildPlan<'a> {
     /// Creates the plan for building `project` with the given arguments.
     pub(super) fn new(args: &'a BuildArguments, project: &ProjectPath) -> anyhow::Result<Self> {
+        let options = option_flags(args);
         Ok(Self {
             args,
             output_path: resolve_output_path(
                 args.build_path.as_deref(),
-                args.output_type,
+                options.contains(BuildOptions::Development),
                 args.target,
                 project,
             )?,
             log_path: resolve_log_path(args.log_file.as_deref(), args.target, project)?,
-            options: option_flags(args),
+            options,
         })
     }
 
@@ -138,7 +139,7 @@ impl<'a> BuildPlan<'a> {
     pub(super) fn unsupported_in_editor(&self) -> Vec<&'static str> {
         let mut unsupported = Vec::new();
         if self.build_function().is_some() {
-            unsupported.push("--build-function");
+            unsupported.push("--method");
         }
         if !self.unity_args().is_empty() {
             unsupported.push("additional Unity arguments");
@@ -171,10 +172,11 @@ fn resolve_log_path(
     Ok(path.absolutize()?.to_path_buf())
 }
 
-/// Returns the output directory for the build; by default `<project>/Builds/<type>/<target>`.
+/// Returns the output directory for the build; by default `<project>/Builds/<Release|Debug>/<target>`,
+/// with `Debug` for a development build.
 fn resolve_output_path(
     build_path: Option<&Path>,
-    output_type: BuildOutputType,
+    development: bool,
     target: BuildOpenTarget,
     project: &ProjectPath,
 ) -> anyhow::Result<PathBuf> {
@@ -182,7 +184,7 @@ fn resolve_output_path(
         Some(path) => path.absolutize()?.into(),
         None => project
             .join("Builds")
-            .join(output_type.as_ref())
+            .join(if development { "Debug" } else { "Release" })
             .join(target.as_ref()),
     };
 
@@ -263,10 +265,22 @@ mod tests {
         let uses = |args: &[&str]| p.plan(args).unwrap().batch_uses_builder();
 
         assert!(uses(&["macos"]));
-        assert!(uses(&["macos", "-f", "My.Builder.Build"]));
-        assert!(uses(&["macos", "-i", "off"]));
-        assert!(uses(&["macos", "-i", "off", "-f", DEFAULT_BUILD_FUNCTION]));
-        assert!(!uses(&["macos", "-i", "off", "-f", "My.Builder.Build"]));
+        assert!(uses(&["macos", "--method", "My.Builder.Build"]));
+        assert!(uses(&["macos", "--inject", "off"]));
+        assert!(uses(&[
+            "macos",
+            "--inject",
+            "off",
+            "--method",
+            DEFAULT_BUILD_FUNCTION
+        ]));
+        assert!(!uses(&[
+            "macos",
+            "--inject",
+            "off",
+            "--method",
+            "My.Builder.Build"
+        ]));
     }
 
     #[test]
@@ -288,10 +302,10 @@ mod tests {
     }
 
     #[test]
-    fn output_type_and_bare_log_name_use_the_default_directories() {
-        let p = TestProject::new("plan-type-log");
+    fn development_build_and_bare_log_name_use_the_default_directories() {
+        let p = TestProject::new("plan-debug-log");
         let plan = p
-            .plan(&["webgl", "-t", "debug", "-l", "custom.log"])
+            .plan(&["webgl", "-d", "--log-file", "custom.log"])
             .unwrap();
 
         assert_eq!(
@@ -299,6 +313,17 @@ mod tests {
             p.project.join("Builds").join("Debug").join("WebGL")
         );
         assert_eq!(plan.log_path, p.project.join("Logs").join("custom.log"));
+    }
+
+    #[test]
+    fn development_build_option_also_selects_the_debug_directory() {
+        let p = TestProject::new("plan-debug-option");
+        let plan = p.plan(&["webgl", "-O", "Development"]).unwrap();
+
+        assert_eq!(
+            plan.output_path,
+            p.project.join("Builds").join("Debug").join("WebGL")
+        );
     }
 
     #[test]
@@ -311,7 +336,7 @@ mod tests {
                 "win64",
                 "-o",
                 out.to_str().unwrap(),
-                "-l",
+                "--log-file",
                 log.to_str().unwrap(),
             ])
             .unwrap();
@@ -334,7 +359,7 @@ mod tests {
     fn option_flags_combine_shortcuts_and_build_options() {
         let p = TestProject::new("plan-options");
         let plan = p
-            .plan(&["macos", "-d", "-r", "-O", "AllowDebugging", "None"])
+            .plan(&["macos", "-d", "--run", "-O", "AllowDebugging", "None"])
             .unwrap();
 
         assert!(plan.options.contains(BuildOptions::Development));
@@ -439,11 +464,11 @@ mod tests {
             .plan(&[
                 "android",
                 "-d",
-                "-a",
+                "--build-args",
                 "v1.2",
-                "-f",
+                "--method",
                 "My.Builder.Build",
-                "-m",
+                "--mode",
                 "batch-nogfx",
                 "--",
                 "-extraFlag",
@@ -482,7 +507,7 @@ mod tests {
     #[test]
     fn editor_mode_does_not_add_batch_flags() {
         let p = TestProject::new("plan-editor-mode");
-        let plan = p.plan(&["macos", "-m", "editor"]).unwrap();
+        let plan = p.plan(&["macos", "--mode", "editor"]).unwrap();
 
         let args = command_args(&plan.batch_command(&p.project, Path::new("Unity")));
 
@@ -501,7 +526,9 @@ mod tests {
                 .is_empty()
         );
         // Passing the default build function explicitly counts as not set.
-        let plan = p.plan(&["macos", "-f", DEFAULT_BUILD_FUNCTION]).unwrap();
+        let plan = p
+            .plan(&["macos", "--method", DEFAULT_BUILD_FUNCTION])
+            .unwrap();
         assert!(plan.unsupported_in_editor().is_empty());
         assert_eq!(plan.build_function(), None);
     }
@@ -510,13 +537,21 @@ mod tests {
     fn flags_unsupported_in_the_editor_are_listed() {
         let p = TestProject::new("plan-editor-unsupported");
         let plan = p
-            .plan(&["macos", "-f", "My.Builder.Build", "-a", "x", "--", "-extra"])
+            .plan(&[
+                "macos",
+                "--method",
+                "My.Builder.Build",
+                "--build-args",
+                "x",
+                "--",
+                "-extra",
+            ])
             .unwrap();
 
         // `--build-args` is sent to the editor.
         assert_eq!(
             plan.unsupported_in_editor(),
-            ["--build-function", "additional Unity arguments"]
+            ["--method", "additional Unity arguments"]
         );
     }
 }
