@@ -19,7 +19,7 @@ pub fn find_project_updates(
     arguments: &UpdatesArguments,
     mode: UpdatePolicy,
 ) -> anyhow::Result<()> {
-    let setup = ProjectSetup::new(&arguments.project_dir)?;
+    let setup = ProjectSetup::new(&arguments.project.dir)?;
     let current_version = setup.unity_version;
 
     let updates = {

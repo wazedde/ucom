@@ -65,6 +65,7 @@ fn batch_build_succeeds_and_removes_the_injected_script() {
         .ucom(&[
             "build",
             "webgl",
+            "-p",
             &env.project_arg(),
             "-o",
             &env.path_arg("out"),
@@ -96,6 +97,7 @@ fn editor_build_succeeds_and_moves_the_log() {
         .ucom(&[
             "build",
             "webgl",
+            "-p",
             &env.project_arg(),
             "-o",
             &env.path_arg("out"),
@@ -128,7 +130,7 @@ mod unix {
         env.install_fake_editor();
 
         let ucom = RunningUcom::spawn(
-            env.ucom(&["build", "webgl", &env.project_arg(), "-q"])
+            env.ucom(&["build", "webgl", "-p", &env.project_arg(), "-q"])
                 .env(FAKE_MODE, "batch-wait"),
         );
         wait_until("the fake Unity to start", || {
@@ -158,7 +160,7 @@ mod unix {
         env.install_fake_editor();
 
         let ucom = RunningUcom::spawn(
-            env.ucom(&["build", "webgl", &env.project_arg(), "-q"])
+            env.ucom(&["build", "webgl", "-p", &env.project_arg(), "-q"])
                 .env(FAKE_MODE, "batch-ignore-ctrl-c"),
         );
         wait_until("the fake Unity to start", || {
@@ -202,7 +204,7 @@ mod unix {
         let mut editor = env.start_fake_editor("editor-silent");
 
         // ucom gets its own process group, so the Ctrl+C does not reach the editor.
-        let ucom = RunningUcom::spawn(&mut env.ucom(&["build", "webgl", &env.project_arg()]));
+        let ucom = RunningUcom::spawn(&mut env.ucom(&["build", "webgl", "-p", &env.project_arg()]));
         wait_until("the command file", || !env.ipc_files().is_empty());
 
         ucom.ctrl_c();
@@ -303,7 +305,7 @@ impl TestEnv {
     /// Installs the builder script, which editor builds require.
     fn add_builder(&self) {
         let output = self
-            .ucom(&["add", "builder", &self.project_arg()])
+            .ucom(&["add", "builder", "-p", &self.project_arg()])
             .output()
             .unwrap();
         assert_success(&output);

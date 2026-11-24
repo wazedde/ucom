@@ -241,13 +241,11 @@ mod tests {
             Self { _dir: dir, project }
         }
 
-        /// Parses `ucom build <target> <project> <rest...>` with the real CLI and creates its plan.
-        ///
-        /// The project comes right after the target, since `-O` takes any number of values.
+        /// Parses `ucom build <target> -p <project> <rest...>` with the real CLI and creates its plan.
         fn plan(&self, args: &[&str]) -> anyhow::Result<BuildPlan<'static>> {
             let project = self.project.to_string_lossy().into_owned();
             let (target, rest) = args.split_first().unwrap();
-            let argv = ["ucom", "build", target, project.as_str()]
+            let argv = ["ucom", "build", target, "-p", project.as_str()]
                 .into_iter()
                 .chain(rest.iter().copied());
             let Some(CliCommand::Build(build_args)) = Cli::try_parse_from(argv).unwrap().command
@@ -359,7 +357,7 @@ mod tests {
     fn option_flags_combine_shortcuts_and_build_options() {
         let p = TestProject::new("plan-options");
         let plan = p
-            .plan(&["macos", "-d", "--run", "-O", "AllowDebugging", "None"])
+            .plan(&["macos", "-d", "--run", "-O", "AllowDebugging,None"])
             .unwrap();
 
         assert!(plan.options.contains(BuildOptions::Development));
@@ -368,6 +366,29 @@ mod tests {
         assert!(!plan.options.contains(BuildOptions::ShowBuiltPlayer));
         assert!(!plan.options.contains(BuildOptions::None));
         assert_eq!(plan.options.bits(), 1 | 4 | 0x200);
+    }
+
+    #[test]
+    fn build_options_can_be_repeated_and_come_before_the_project() {
+        let p = TestProject::new("plan-options-repeated");
+        let project = p.project.to_string_lossy().into_owned();
+        let argv = [
+            "ucom",
+            "build",
+            "macos",
+            "-O",
+            "Development",
+            "-O",
+            "AllowDebugging",
+            "-p",
+            &project,
+        ];
+        let Some(CliCommand::Build(args)) = Cli::try_parse_from(argv).unwrap().command else {
+            panic!("not parsed as a build command");
+        };
+        let plan = BuildPlan::new(&args, &p.project).unwrap();
+
+        assert_eq!(plan.options.bits(), 1 | 0x200);
     }
 
     #[test]

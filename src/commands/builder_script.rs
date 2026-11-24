@@ -67,7 +67,7 @@ pub fn warn_if_builder_outdated(project: &ProjectPath) {
     warn_non_fatal!(
         "{} in this project is older than this ucom (script version {version}, current \
          {BUILDER_SCRIPT_VERSION}), so newer build features do not work. Update it with:\n\n  \
-         ucom add builder --force {}\n\n\
+         ucom add builder --force -p {}\n\n\
          This replaces the file; apply any changes of your own to the new version again.",
         UnityTemplateFile::Builder.as_asset().filename,
         project.normalized_display()

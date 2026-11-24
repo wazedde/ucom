@@ -1,5 +1,6 @@
 use std::path::PathBuf;
 
+use crate::cli::ProjectArg;
 use clap::{Args, ValueEnum};
 use serde::Serialize;
 use strum::{AsRefStr, Display};
@@ -13,9 +14,8 @@ pub struct BuildArguments {
     #[arg(value_enum, env = crate::cli::ENV_BUILD_TARGET)]
     pub target: BuildOpenTarget,
 
-    /// Path to the Unity project directory. Defaults to the current directory.
-    #[arg(value_name = "DIRECTORY", value_hint = clap::ValueHint::DirPath, default_value = ".")]
-    pub project_dir: PathBuf,
+    #[command(flatten)]
+    pub project: ProjectArg,
 
     /// Specify the exact output directory for the build artifacts.
     /// If not set, defaults to '<PROJECT_DIR>/Builds/<Release|Debug>/<TARGET>': 'Debug' for a
@@ -70,12 +70,17 @@ pub struct BuildArguments {
     #[arg(long = "connect-host")]
     pub connect_to_host: bool,
 
-    /// Set specific Unity BuildOptions flags (space-separated, e.g., -O Development AllowDebugging).
+    /// Set specific Unity BuildOptions flags, comma-separated or repeated
+    /// (e.g., '-O Development,AllowDebugging' or '-O Development -O AllowDebugging').
     ///
     /// Use 'None' explicitly if needed, though it's the default if no flags are set.
-    /// Takes all the values that follow it, so put the project directory before -O
-    /// (e.g., 'ucom build webgl ./Game -O Development').
-    #[arg(num_args(0..), short = 'O', long, value_name = "OPTION", default_value = "None")]
+    #[arg(
+        short = 'O',
+        long,
+        value_name = "OPTION",
+        value_delimiter = ',',
+        default_value = "None"
+    )]
     pub build_options: Vec<BuildOptions>,
 
     /// Custom argument string passed to methods marked with the [UcomPreProcessBuild] attribute.

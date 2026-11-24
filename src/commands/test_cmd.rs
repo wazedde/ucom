@@ -21,7 +21,7 @@ use crate::utils::status_line::{StatusLine, print_status};
 
 pub fn run_tests(arguments: &TestArguments) -> anyhow::Result<()> {
     let start_time = Instant::now();
-    let setup = ProjectSetup::new(&arguments.project_dir)?;
+    let setup = ProjectSetup::new(&arguments.project.dir)?;
     let editor_exe = setup.editor_executable()?;
     setup.project.ensure_assets_directory_exists()?;
 

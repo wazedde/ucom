@@ -30,7 +30,7 @@ use script::inject_build_script;
 /// Runs the build command.
 pub fn build_project(arguments: &BuildArguments) -> anyhow::Result<()> {
     let start_time = Instant::now();
-    let setup = ProjectSetup::new(&arguments.project_dir)?;
+    let setup = ProjectSetup::new(&arguments.project.dir)?;
     let plan = BuildPlan::new(arguments, &setup.project)?;
 
     let editor_pid = find_unity_editor_process(&setup.project);

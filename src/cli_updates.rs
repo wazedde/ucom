@@ -1,12 +1,10 @@
-use std::path::PathBuf;
-
+use crate::cli::ProjectArg;
 use clap::Args;
 
 #[derive(Args)]
 pub struct UpdatesArguments {
-    /// Path to the Unity project directory. Defaults to the current directory.
-    #[arg(value_name = "DIRECTORY", value_hint = clap::ValueHint::DirPath, default_value = ".")]
-    pub project_dir: PathBuf,
+    #[command(flatten)]
+    pub project: ProjectArg,
 
     /// Install the latest suitable Unity version if it's not already installed.
     #[arg(long)]

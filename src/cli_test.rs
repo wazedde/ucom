@@ -1,5 +1,4 @@
-use std::path::PathBuf;
-
+use crate::cli::ProjectArg;
 use clap::{Args, ValueEnum};
 use strum::{AsRefStr, Display};
 
@@ -14,9 +13,8 @@ pub struct TestArguments {
     #[arg(value_enum, required = true)]
     pub platform: TestTarget,
 
-    /// Path to the Unity project directory containing the tests. Defaults to the current directory.
-    #[arg(value_name = "DIRECTORY", value_hint = clap::ValueHint::DirPath, default_value = ".")]
-    pub project_dir: PathBuf,
+    #[command(flatten)]
+    pub project: ProjectArg,
 
     /// Override the active build target for the Unity process running the tests.
     ///

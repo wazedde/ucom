@@ -48,6 +48,7 @@ ucom updates                                       # Check for Unity updates
 
 ```bash
 ucom build webgl                                   # Build for WebGL
+ucom build webgl -p ~/Projects/MyGame              # Build another project
 ucom build android -d                              # Development build
 ucom build ios --mode editor-quit                  # Build in editor, then quit
 ucom build android --force-editor-build            # Allow platform switch in open editor
@@ -154,7 +155,7 @@ Not applicable when building via the open editor:
 Use `-O` to set Unity BuildOptions:
 
 ```bash
-ucom build webgl -O Development AllowDebugging
+ucom build webgl -O Development,AllowDebugging
 ```
 
 Available options: `Development`, `AllowDebugging`, `ConnectWithProfiler`, `ShowBuiltPlayer`, `AutoRunPlayer`,

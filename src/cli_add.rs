@@ -1,5 +1,4 @@
-use std::path::PathBuf;
-
+use crate::cli::ProjectArg;
 use clap::Args;
 
 use crate::templates::UnityTemplateFile;
@@ -10,14 +9,8 @@ pub struct AddArguments {
     #[arg(value_enum)]
     pub template: UnityTemplateFile,
 
-    /// Path to the Unity project directory where the file should be added. Defaults to the current directory.
-    #[arg(
-        value_name = "DIRECTORY",
-        value_hint = clap::ValueHint::DirPath,
-        default_value = ".",
-        conflicts_with = "print"
-    )]
-    pub project_dir: PathBuf,
+    #[command(flatten)]
+    pub project: ProjectArg,
 
     /// Overwrite the target file if it already exists in the project directory.
     /// For builder-menu, this also overwrites the builder script it requires.
@@ -25,6 +18,6 @@ pub struct AddArguments {
     pub force: bool,
 
     /// Print the content of the selected template file to standard output instead of writing it to the project.
-    #[arg(long)]
+    #[arg(long, conflicts_with = "dir")]
     pub print: bool,
 }

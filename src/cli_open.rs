@@ -1,5 +1,4 @@
-use std::path::PathBuf;
-
+use crate::cli::ProjectArg;
 use clap::Args;
 
 use crate::cli_build::OpenTarget;
@@ -7,9 +6,8 @@ use crate::unity::VersionPattern;
 
 #[derive(Args)]
 pub struct OpenArguments {
-    /// Path to the Unity project directory. Defaults to the current directory.
-    #[arg(value_name = "DIRECTORY", value_hint = clap::ValueHint::DirPath, default_value = ".")]
-    pub project_dir: PathBuf,
+    #[command(flatten)]
+    pub project: ProjectArg,
 
     /// Upgrade the project to a newer Unity version before opening.
     /// If no version is specified, uses the latest installed version matching the project's `major.minor`.

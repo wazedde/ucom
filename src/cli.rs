@@ -10,6 +10,21 @@ use crate::cli_test::TestArguments;
 use crate::cli_updates::UpdatesArguments;
 use crate::unity::VersionPattern;
 use clap::ColorChoice;
+use std::path::PathBuf;
+
+/// The Unity project a command works on, shared by the project commands.
+#[derive(clap::Args, Debug)]
+pub struct ProjectArg {
+    /// Path to the Unity project directory. Defaults to the current directory.
+    #[arg(
+        short = 'p',
+        long = "project",
+        value_name = "DIR",
+        value_hint = clap::ValueHint::DirPath,
+        default_value = "."
+    )]
+    pub dir: PathBuf,
+}
 
 pub const ENV_BUILD_TARGET: &str = "UCOM_BUILD_TARGET";
 pub const ENV_PACKAGE_LEVEL: &str = "UCOM_PACKAGE_LEVEL";

@@ -18,7 +18,7 @@ use yansi::Paint;
 
 /// Shows project information.
 pub fn project_info(arguments: &InfoArguments, mode: UpdatePolicy) -> anyhow::Result<()> {
-    let path = arguments.project_dir.as_path();
+    let path = arguments.project.dir.as_path();
     if arguments.recursive {
         show_recursive_project_info(path, arguments.packages, arguments.report)
     } else {

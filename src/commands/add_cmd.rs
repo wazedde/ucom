@@ -15,7 +15,7 @@ pub fn add_to_project(args: &AddArguments) -> anyhow::Result<()> {
         return Ok(());
     }
 
-    let project = ProjectPath::from_dir(&args.project_dir)?;
+    let project = ProjectPath::from_dir(&args.project.dir)?;
 
     if args.template.is_builder_script() {
         ensure_builder_supports(project.unity_version()?)?;
