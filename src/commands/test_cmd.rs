@@ -73,15 +73,14 @@ pub fn run_tests(arguments: &TestArguments, verbosity: Verbosity) -> anyhow::Res
         );
     }
 
-    if !verbosity.is_quiet() {
-        print_results(
-            arguments,
-            start_time,
-            &setup.project,
-            &output_path,
-            tests_failed,
-        )?;
-    }
+    print_results(
+        arguments,
+        start_time,
+        &setup.project,
+        &output_path,
+        tests_failed,
+        verbosity,
+    )?;
 
     if tests_failed {
         return Err(tests_failed_error().into());
@@ -100,12 +99,16 @@ fn tests_failed_error() -> ReportedFailure {
     }
 }
 
+/// Prints the test results. With `--quiet`, the lines about the run and its report file are left
+/// out; the test cases (as `--results` asks) and the result line are always printed, so a failed
+/// run never ends without saying why.
 fn print_results(
     arguments: &TestArguments,
     start_time: Instant,
     project: &ProjectPath,
     output_path: &Path,
     tests_failed: bool,
+    verbosity: Verbosity,
 ) -> anyhow::Result<()> {
     let (result, tone) = if tests_failed {
         ("Error", Tone::Error)
@@ -113,19 +116,24 @@ fn print_results(
         ("Ok", Tone::Success)
     };
 
-    print_status(
-        tone,
-        "Finished",
-        format_args!(
-            "{p} tests for project in {d}; total time {t:.2}s",
-            p = arguments.platform,
-            d = project.normalized_display(),
-            t = start_time.elapsed().as_secs_f64()
-        ),
-    );
+    let quiet = verbosity.is_quiet();
+    if !quiet {
+        print_status(
+            tone,
+            "Finished",
+            format_args!(
+                "{p} tests for project in {d}; total time {t:.2}s",
+                p = arguments.platform,
+                d = project.normalized_display(),
+                t = start_time.elapsed().as_secs_f64()
+            ),
+        );
+    }
 
     let test_run = TestRun::from_file(output_path)?;
-    print_status(tone, "Report", output_path.to_string_lossy());
+    if !quiet {
+        print_status(tone, "Report", output_path.to_string_lossy());
+    }
 
     match arguments.show_results {
         ShowResults::Errors => {
@@ -142,7 +150,9 @@ fn print_results(
         ShowResults::None => {}
     }
 
-    println!();
+    if !quiet {
+        println!();
+    }
     let results = format!(
         "{} total; {} passed; {} failed; {} inconclusive; {} skipped; {} asserts; finished in {:.2}s",
         test_run.stats.total,

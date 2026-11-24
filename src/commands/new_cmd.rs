@@ -67,11 +67,16 @@ pub fn new_project(arguments: NewArguments, verbosity: Verbosity) -> anyhow::Res
     }
 
     for template in templates {
-        add_file_to_project(&project_dir, template_destination(template), template)?;
+        add_file_to_project(
+            &project_dir,
+            template_destination(template),
+            template,
+            verbosity,
+        )?;
     }
 
     if !arguments.no_git {
-        git_init(project_dir, arguments.include_lfs)?;
+        git_init(project_dir, arguments.include_lfs, verbosity)?;
     }
 
     let _status = StatusLine::new_if(
@@ -122,8 +127,14 @@ fn templates_to_add(arguments: &NewArguments) -> anyhow::Result<Vec<UnityTemplat
 }
 
 /// Initializes a new git repository with a default Unity specific .gitignore.
-fn git_init(project_dir: impl AsRef<Path>, include_lfs: bool) -> anyhow::Result<()> {
-    println!("Initializing Git repository:");
+fn git_init(
+    project_dir: impl AsRef<Path>,
+    include_lfs: bool,
+    verbosity: Verbosity,
+) -> anyhow::Result<()> {
+    if !verbosity.is_quiet() {
+        println!("Initializing Git repository:");
+    }
     let project_dir = project_dir.as_ref();
 
     let init_context =
@@ -142,10 +153,13 @@ fn git_init(project_dir: impl AsRef<Path>, include_lfs: bool) -> anyhow::Result<
         project_dir,
         template_destination(UnityTemplateFile::GitIgnore),
         UnityTemplateFile::GitIgnore,
+        verbosity,
     )?;
 
     if include_lfs {
-        println!("Initializing Git LFS:");
+        if !verbosity.is_quiet() {
+            println!("Initializing Git LFS:");
+        }
 
         let lfs_context =
             "Could not initialize Git LFS. Make sure LFS is available or don't add the --lfs flag.";
@@ -165,6 +179,7 @@ fn git_init(project_dir: impl AsRef<Path>, include_lfs: bool) -> anyhow::Result<
             project_dir,
             template_destination(UnityTemplateFile::GitAttributes),
             UnityTemplateFile::GitAttributes,
+            verbosity,
         )?;
     }
     Ok(())

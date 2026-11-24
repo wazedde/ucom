@@ -10,6 +10,7 @@ use crate::cli_open::OpenArguments;
 use crate::cli_run::RunArguments;
 use crate::cli_test::TestArguments;
 use crate::cli_updates::UpdatesArguments;
+use crate::utils::path_ext::PlatformConsistentPathExt;
 use clap::ColorChoice;
 use std::path::PathBuf;
 
@@ -33,7 +34,7 @@ impl ProjectArg {
         if self.dir == std::path::Path::new(".") {
             String::new()
         } else {
-            format!(" -p {}", self.dir.display())
+            format!(" -p {}", self.dir.command_arg())
         }
     }
 }

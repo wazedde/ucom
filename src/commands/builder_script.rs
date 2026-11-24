@@ -70,7 +70,7 @@ pub fn warn_if_builder_outdated(project: &ProjectPath) {
          ucom add builder --force -p {}\n\n\
          This replaces the file; apply any changes of your own to the new version again.",
         UnityTemplateFile::Builder.as_asset().filename,
-        project.normalized_display()
+        project.command_arg()
     );
 }
 

@@ -117,10 +117,7 @@ fn ensure_editor_builder_installed(setup: &ProjectSetup) -> anyhow::Result<()> {
              This will enable both batch mode and editor IPC builds.\n\
              Or close the Unity editor to build in batch mode.",
             builder_file_name,
-            format_args!(
-                "  ucom add builder -p {}",
-                setup.project.normalized_display()
-            )
+            format_args!("  ucom add builder -p {}", setup.project.command_arg())
         );
     }
     Ok(())

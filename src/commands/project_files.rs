@@ -1,5 +1,6 @@
 //! Adding ucom's template files to a Unity project.
 
+use crate::cli::Verbosity;
 use crate::commands::builder_script::PERSISTENT_BUILD_SCRIPT_ROOT;
 use crate::commands::output::INDENT;
 use crate::templates::UnityTemplateFile;
@@ -18,11 +19,12 @@ pub fn template_destination(template: UnityTemplateFile) -> PathBuf {
     }
 }
 
-/// Adds the given file to the project.
+/// Adds the given file to the project, saying so unless `--quiet`.
 pub fn add_file_to_project(
     project_root: impl AsRef<Path>,
     destination_dir: impl AsRef<Path>,
     template_file: UnityTemplateFile,
+    verbosity: Verbosity,
 ) -> anyhow::Result<()> {
     let template_data = template_file.as_asset();
     let file_path = destination_dir.as_ref().join(template_data.filename);
@@ -32,6 +34,9 @@ pub fn add_file_to_project(
         template_data.content,
     )
     .inspect(|()| {
+        if verbosity.is_quiet() {
+            return;
+        }
         println!(
             "{INDENT}Added to project: {}",
             file_path.normalized_display()

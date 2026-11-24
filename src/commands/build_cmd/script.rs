@@ -1,5 +1,6 @@
 //! Injecting the ucom build script (`UnityBuilder.cs`) into a project for a batch build.
 
+use crate::cli::Verbosity;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -44,6 +45,7 @@ impl Drop for InjectedScript {
 pub(super) fn inject_build_script(
     project: &ProjectPath,
     inject: InjectAction,
+    verbosity: Verbosity,
 ) -> anyhow::Result<Option<InjectedScript>> {
     match inject {
         // Build script is already present, no need to inject.
@@ -65,6 +67,7 @@ pub(super) fn inject_build_script(
                 project,
                 PathBuf::from(&unique_dir_name).join("Editor"),
                 UnityTemplateFile::Builder,
+                verbosity,
             )?;
             Ok(Some(guard))
         }
@@ -75,6 +78,7 @@ pub(super) fn inject_build_script(
                 project,
                 PERSISTENT_BUILD_SCRIPT_ROOT,
                 UnityTemplateFile::Builder,
+                verbosity,
             )?;
             Ok(None)
         }
@@ -135,7 +139,7 @@ mod tests {
     fn an_auto_injected_script_is_removed_when_the_guard_drops() {
         let (_dir, project) = temp_project("inject");
 
-        let guard = inject_build_script(&project, InjectAction::Auto).unwrap();
+        let guard = inject_build_script(&project, InjectAction::Auto, Verbosity::Normal).unwrap();
         let dirs = auto_script_dirs(&project);
         assert_eq!(dirs.len(), 1);
         assert!(dirs[0].join("Editor/UnityBuilder.cs").exists());
@@ -153,7 +157,7 @@ mod tests {
         let (_dir, project) = temp_project("inject");
 
         let build = || -> anyhow::Result<()> {
-            let _guard = inject_build_script(&project, InjectAction::Auto)?;
+            let _guard = inject_build_script(&project, InjectAction::Auto, Verbosity::Normal)?;
             anyhow::bail!("build failed")
         };
 
@@ -165,7 +169,8 @@ mod tests {
     fn a_persistent_script_is_kept() {
         let (_dir, project) = temp_project("inject");
 
-        let guard = inject_build_script(&project, InjectAction::Persistent).unwrap();
+        let guard =
+            inject_build_script(&project, InjectAction::Persistent, Verbosity::Normal).unwrap();
 
         assert!(guard.is_none());
         assert!(persistent_builder_path(&project).exists());

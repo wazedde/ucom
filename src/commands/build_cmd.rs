@@ -67,7 +67,7 @@ pub fn build_project(arguments: &BuildArguments, verbosity: Verbosity) -> anyhow
     let _progress_guard = NativeProgressBar::with_state(NativeProgressState::Indeterminate);
 
     // Removes a temporary build script when dropped, including on Ctrl+C and early returns.
-    let injected_script = inject_build_script(&setup.project, plan.args.inject)?;
+    let injected_script = inject_build_script(&setup.project, plan.args.inject, verbosity)?;
 
     remove_old_log_file(&plan.log_path)?;
 

@@ -1,5 +1,6 @@
 use anyhow::bail;
 
+use crate::cli::Verbosity;
 use crate::cli_add::AddArguments;
 use crate::commands::builder_script::ensure_builder_supports;
 use crate::commands::output::INDENT;
@@ -9,7 +10,7 @@ use crate::unity::project::ProjectPath;
 use crate::utils::path_ext::PlatformConsistentPathExt;
 use crate::utils::warn_non_fatal;
 
-pub fn add_to_project(args: &AddArguments) -> anyhow::Result<()> {
+pub fn add_to_project(args: &AddArguments, verbosity: Verbosity) -> anyhow::Result<()> {
     if args.print {
         println!("{}", args.template.as_asset().content);
         return Ok(());
@@ -44,9 +45,14 @@ pub fn add_to_project(args: &AddArguments) -> anyhow::Result<()> {
                 local_path.normalized_display()
             );
         } else {
-            add_file_to_project(&project, &destination_dir, UnityTemplateFile::Builder)?;
+            add_file_to_project(
+                &project,
+                &destination_dir,
+                UnityTemplateFile::Builder,
+                verbosity,
+            )?;
         }
     }
 
-    add_file_to_project(project, destination_dir, args.template)
+    add_file_to_project(project, destination_dir, args.template, verbosity)
 }

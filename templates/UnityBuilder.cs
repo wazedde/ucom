@@ -23,7 +23,7 @@ namespace Ucom
     /// <summary>Build companion script for ucom, which reads its "[Builder]" lines from the build log.</summary>
     public static class UnityBuilder
     {
-        /// <summary>Script version; ucom warns about older copies (BUILDER_SCRIPT_VERSION in build_cmd/script.rs).</summary>
+        /// <summary>Script version; ucom warns about older copies (BUILDER_SCRIPT_VERSION in commands/builder_script.rs).</summary>
         public const int ScriptVersion = 2;
 
         // Command line arguments that ucom passes to Build().

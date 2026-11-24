@@ -39,6 +39,17 @@ pub trait PlatformConsistentPathExt {
 
         PathDisplay(self.normalized())
     }
+
+    /// Returns the normalized path for a suggested command: in double quotes when it contains
+    /// whitespace, so the command still works when pasted.
+    fn command_arg(&self) -> String {
+        let path = self.normalized_display().to_string();
+        if path.chars().any(char::is_whitespace) {
+            format!("\"{path}\"")
+        } else {
+            path
+        }
+    }
 }
 
 impl PlatformConsistentPathExt for Path {
@@ -66,6 +77,12 @@ mod tests {
         assert_eq!(display("foo/bar"), "foo\\bar");
         assert_eq!(display("foo\\bar"), "foo\\bar");
         assert_eq!(display("foo\\bar/baz"), "foo\\bar\\baz");
+    }
+
+    #[test]
+    fn command_arg_quotes_a_path_with_whitespace() {
+        assert_eq!(Path::new("Game").command_arg(), "Game");
+        assert_eq!(Path::new("My Game").command_arg(), "\"My Game\"");
     }
 
     #[test]

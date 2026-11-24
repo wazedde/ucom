@@ -201,7 +201,7 @@ fn run(cli: Cli) -> anyhow::Result<()> {
         Command::Test(settings) => run_tests(&settings, verbosity).context("Cannot run tests"),
 
         Command::Add(arguments) => {
-            add_to_project(&arguments).context("Cannot add the file to the project")
+            add_to_project(&arguments, verbosity).context("Cannot add the file to the project")
         }
 
         Command::Cache(arguments) => manage_cache(&arguments),
