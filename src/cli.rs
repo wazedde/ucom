@@ -1,6 +1,7 @@
 use crate::cli_add::AddArguments;
 use crate::cli_build::BuildArguments;
 use crate::cli_cache::CacheArguments;
+use crate::cli_editor::EditorArguments;
 use crate::cli_info::InfoArguments;
 use crate::cli_list::ListArguments;
 use crate::cli_new::NewArguments;
@@ -84,7 +85,12 @@ pub struct Cli {
 
 #[derive(clap::Subcommand)]
 pub enum Command {
-    /// List installed or available Unity versions.
+    /// Manage the Unity editors on this computer.
+    Editor(EditorArguments),
+
+    /// List installed or available Unity versions. Shortcut for 'ucom editor list'.
+    ///
+    /// Without a flag, lists the Unity versions installed on this computer.
     #[command(visible_alias = "ls")]
     List(ListArguments),
 

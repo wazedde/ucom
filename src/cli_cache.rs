@@ -1,16 +1,15 @@
-use clap::{Args, ValueEnum};
+use clap::{Args, Subcommand};
 
 #[derive(Args)]
 pub struct CacheArguments {
-    /// Action to perform on the cache.
-    #[arg(value_enum)]
-    pub action: CacheAction,
+    #[command(subcommand)]
+    pub command: CacheCommand,
 }
 
-#[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, ValueEnum)]
-pub enum CacheAction {
-    /// Remove all cached download files.
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Subcommand)]
+pub enum CacheCommand {
+    /// Remove all cached files.
     Clear,
-    /// Display a list of currently cached files.
+    /// List the cached files.
     List,
 }

@@ -67,9 +67,9 @@ ucom test playmode --categories "!Slow;UI"         # Filter by category
 
 ```bash
 ucom list                                          # List installed versions
-ucom list updates                                  # Check for updates
-ucom list latest                                   # Show latest releases
-ucom list all -u '2022.3.*'                        # Show all 2022.3 releases
+ucom list --updates                                # Check for updates
+ucom list --latest                                 # Show latest releases
+ucom list --available -u '2022.3.*'                # Show all 2022.3 releases
 ucom install 2022.3.5f1                            # Install specific version
 ucom install 2022.3                                # Install latest 2022.3 release
 ```
@@ -236,7 +236,7 @@ Most commands have short aliases:
 - `ucom o` = `ucom open`
 - `ucom b` = `ucom build`
 - `ucom t` = `ucom test`
-- `ucom ls` = `ucom list`
+- `ucom ls` = `ucom list` = `ucom editor list`
 - `ucom i` = `ucom info`
 - `ucom u` = `ucom updates`
 - `ucom r` = `ucom run`

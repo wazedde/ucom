@@ -22,7 +22,7 @@ use crate::utils::vec1::Vec1;
 /// Lists installed Unity versions.
 pub fn list_versions(arguments: &ListArguments, mode: UpdatePolicy) -> anyhow::Result<()> {
     let pattern = arguments.version_filter.as_ref();
-    match arguments.list_type {
+    match arguments.list_type() {
         ListType::Installed => {
             let installed = Installations::find_installations(pattern)?;
             display_installed_versions(&installed, mode)
@@ -35,7 +35,7 @@ pub fn list_versions(arguments: &ListArguments, mode: UpdatePolicy) -> anyhow::R
             let installed = Installations::try_find_installations(pattern);
             display_latest_versions(installed.as_ref(), pattern, mode)
         }
-        ListType::All => {
+        ListType::Available => {
             let installed = Installations::try_find_installations(pattern);
             display_available_versions(installed.as_ref(), pattern, mode)
         }

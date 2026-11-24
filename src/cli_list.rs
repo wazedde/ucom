@@ -1,13 +1,21 @@
-use clap::{Args, ValueEnum};
+use clap::Args;
 use strum::Display;
 
 use crate::unity::VersionPattern;
 
 #[derive(Args)]
 pub struct ListArguments {
-    /// Specify the type of versions to list.
-    #[arg(value_enum, default_value = "installed")]
-    pub list_type: ListType,
+    /// List the installed versions and the available updates for each.
+    #[arg(long, conflicts_with_all = ["latest", "available"])]
+    pub updates: bool,
+
+    /// List the latest available version of each major.minor release series.
+    #[arg(long, conflicts_with = "available")]
+    pub latest: bool,
+
+    /// List all available Unity versions from the release data.
+    #[arg(long)]
+    pub available: bool,
 
     /// Filter versions by a version or pattern (e.g., '2022.3', '2022.3.5f1', '2022.3.*', '202*').
     ///
@@ -21,15 +29,30 @@ pub struct ListArguments {
     pub refresh: bool,
 }
 
-#[derive(Debug, Display, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, ValueEnum)]
+impl ListArguments {
+    /// Which versions to list, from the flags.
+    pub const fn list_type(&self) -> ListType {
+        if self.updates {
+            ListType::Updates
+        } else if self.latest {
+            ListType::Latest
+        } else if self.available {
+            ListType::Available
+        } else {
+            ListType::Installed
+        }
+    }
+}
+
+#[derive(Debug, Display, Copy, Clone, PartialEq, Eq)]
 #[strum(serialize_all = "lowercase")]
 pub enum ListType {
-    /// List Unity versions currently installed on the system.
+    /// Unity versions installed on this computer.
     Installed,
-    /// List installed versions and check for available updates for each.
+    /// Installed versions and the available updates for each.
     Updates,
-    /// List the latest available version for each major/minor release series.
+    /// The latest available version of each major.minor release series.
     Latest,
-    /// List all known available Unity versions from the release data.
-    All,
+    /// All available Unity versions from the release data.
+    Available,
 }

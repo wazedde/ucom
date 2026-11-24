@@ -1,4 +1,6 @@
 use crate::cli::{Cli, Command};
+use crate::cli_editor::{EditorArguments, EditorCommand};
+use crate::cli_list::ListArguments;
 use crate::commands::{
     add_to_project, build_project, find_project_updates, install_latest_matching, list_versions,
     manage_cache, new_project, open_project, project_info, run_tests, run_unity,
@@ -16,6 +18,7 @@ mod cli;
 mod cli_add;
 mod cli_build;
 mod cli_cache;
+mod cli_editor;
 mod cli_info;
 mod cli_list;
 mod cli_new;
@@ -164,15 +167,10 @@ fn run(cli: Cli) -> anyhow::Result<()> {
     };
 
     match command {
-        Command::List(arguments) => {
-            let mode = if arguments.refresh {
-                UpdatePolicy::ForceRefresh
-            } else {
-                UpdatePolicy::Incremental
-            };
-            list_versions(&arguments, mode)
-                .with_context(|| format!("Cannot list `{}`", arguments.list_type))
-        }
+        Command::List(arguments)
+        | Command::Editor(EditorArguments {
+            command: EditorCommand::List(arguments),
+        }) => list(&arguments),
 
         Command::Install { version } => {
             install_latest_matching(&version, UpdatePolicy::Incremental)
@@ -208,6 +206,17 @@ fn run(cli: Cli) -> anyhow::Result<()> {
 
         Command::Cache(arguments) => manage_cache(&arguments),
     }
+}
+
+/// Lists Unity versions: `ucom editor list` and its shortcut `ucom list`.
+fn list(arguments: &ListArguments) -> anyhow::Result<()> {
+    let mode = if arguments.refresh {
+        UpdatePolicy::ForceRefresh
+    } else {
+        UpdatePolicy::Incremental
+    };
+    list_versions(arguments, mode)
+        .with_context(|| format!("Cannot list `{}`", arguments.list_type()))
 }
 
 #[cfg(test)]
@@ -309,6 +318,36 @@ mod tests {
             Verbosity::Verbose
         );
         assert!(verbosity(&["build", "webgl", "-q", "-v"]).is_err());
+    }
+
+    #[test]
+    fn list_modes_are_flags_and_editor_list_matches_the_shortcut() {
+        use crate::cli_list::ListType;
+        use clap::Parser;
+        let list_type = |args: &[&str]| {
+            Cli::try_parse_from(["ucom"].iter().chain(args)).map(|cli| match cli.command {
+                Some(
+                    Command::List(arguments)
+                    | Command::Editor(EditorArguments {
+                        command: EditorCommand::List(arguments),
+                    }),
+                ) => arguments.list_type(),
+                _ => panic!("not parsed as a list command"),
+            })
+        };
+
+        assert_eq!(list_type(&["list"]).unwrap(), ListType::Installed);
+        assert_eq!(list_type(&["ls", "--updates"]).unwrap(), ListType::Updates);
+        assert_eq!(
+            list_type(&["editor", "list", "--latest"]).unwrap(),
+            ListType::Latest
+        );
+        assert_eq!(
+            list_type(&["editor", "ls", "--available"]).unwrap(),
+            ListType::Available
+        );
+        assert!(list_type(&["list", "--latest", "--available"]).is_err());
+        assert!(list_type(&["list", "all"]).is_err());
     }
 
     #[test]
