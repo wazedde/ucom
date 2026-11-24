@@ -122,10 +122,6 @@ pub struct BuildArguments {
     #[arg(long, value_name = "FILE")]
     pub log_file: Option<PathBuf>,
 
-    /// Suppress Unity build log output from appearing in the terminal (stdout/stderr).
-    #[arg(short = 'q', long)]
-    pub quiet: bool,
-
     /// Show the command that would be executed without actually running it.
     #[arg(short = 'n', long)]
     pub dry_run: bool,

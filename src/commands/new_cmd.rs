@@ -4,6 +4,7 @@ use std::process::Command;
 use anyhow::{Context, anyhow, bail};
 use path_absolutize::Absolutize;
 
+use crate::cli::Verbosity;
 use crate::cli_new::NewArguments;
 use crate::commands::builder_script::ensure_builder_supports;
 use crate::commands::project_files::{add_file_to_project, template_destination};
@@ -17,7 +18,7 @@ use crate::utils::spawn_cmd::build_command_line;
 use crate::utils::status_line::StatusLine;
 
 /// Creates a new Unity project and optional Git repository in the given directory.
-pub fn new_project(arguments: NewArguments) -> anyhow::Result<()> {
+pub fn new_project(arguments: NewArguments, verbosity: Verbosity) -> anyhow::Result<()> {
     let project_dir = arguments.project_dir.absolutize()?;
 
     if project_dir.exists() {
@@ -53,7 +54,7 @@ pub fn new_project(arguments: NewArguments) -> anyhow::Result<()> {
         return Ok(());
     }
 
-    if !arguments.quiet {
+    if !verbosity.is_quiet() {
         println!(
             "{}",
             format_args!(
@@ -74,12 +75,12 @@ pub fn new_project(arguments: NewArguments) -> anyhow::Result<()> {
     }
 
     let _status = StatusLine::new_if(
-        arguments.wait && arguments.quit && !arguments.quiet,
+        arguments.wait && arguments.quit && !verbosity.is_quiet(),
         "Creating",
         "project...",
     );
 
-    execute_unity_command(cmd, arguments.wait, arguments.quiet)?;
+    execute_unity_command(cmd, arguments.wait, verbosity)?;
 
     Ok(())
 }

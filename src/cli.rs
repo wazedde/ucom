@@ -26,6 +26,36 @@ pub struct ProjectArg {
     pub dir: PathBuf,
 }
 
+/// How much ucom tells about what it does, from the global `--quiet` and `--verbose` flags.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Verbosity {
+    Quiet,
+    Normal,
+    Verbose,
+}
+
+impl Verbosity {
+    pub const fn is_quiet(self) -> bool {
+        matches!(self, Self::Quiet)
+    }
+
+    pub const fn is_verbose(self) -> bool {
+        matches!(self, Self::Verbose)
+    }
+}
+
+impl Cli {
+    pub const fn verbosity(&self) -> Verbosity {
+        if self.quiet {
+            Verbosity::Quiet
+        } else if self.verbose {
+            Verbosity::Verbose
+        } else {
+            Verbosity::Normal
+        }
+    }
+}
+
 pub const ENV_BUILD_TARGET: &str = "UCOM_BUILD_TARGET";
 pub const ENV_PACKAGE_LEVEL: &str = "UCOM_PACKAGE_LEVEL";
 
@@ -39,6 +69,14 @@ pub struct Cli {
     /// variables.
     #[arg(long, value_name = "WHEN", default_value = "auto", global = true)]
     pub color: ColorChoice,
+
+    /// Hide ucom's progress and informational messages. Results and errors are still shown.
+    #[arg(short = 'q', long, global = true, conflicts_with = "verbose")]
+    pub quiet: bool,
+
+    /// Show more detail, such as the Unity command line that ucom runs.
+    #[arg(short = 'v', long, global = true)]
+    pub verbose: bool,
 
     #[command(subcommand)]
     pub command: Option<Command>,

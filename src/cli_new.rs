@@ -51,10 +51,6 @@ pub struct NewArguments {
     #[arg(long)]
     pub quit: bool,
 
-    /// Suppress informational messages from ucom during project creation.
-    #[arg(short = 'q', long)]
-    pub quiet: bool,
-
     /// Show the command that would be executed without actually running it.
     #[arg(short = 'n', long)]
     pub dry_run: bool,

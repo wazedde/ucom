@@ -57,10 +57,6 @@ pub struct TestArguments {
     #[arg(long, value_name = "LIST")]
     pub assemblies: Option<String>,
 
-    /// Suppress informational messages from ucom during the test execution setup.
-    #[arg(short = 'q', long)]
-    pub quiet: bool,
-
     /// Show the command that would be used to run Unity tests without actually executing it.
     #[arg(short = 'n', long)]
     pub dry_run: bool,

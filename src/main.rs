@@ -158,6 +158,7 @@ fn format_error(error: &anyhow::Error, style: impl Fn(&str) -> String) -> String
 }
 
 fn run(cli: Cli) -> anyhow::Result<()> {
+    let verbosity = cli.verbosity();
     let Some(command) = cli.command else {
         return Ok(());
     };
@@ -185,17 +186,21 @@ fn run(cli: Cli) -> anyhow::Result<()> {
         Command::Updates(arguments) => find_project_updates(&arguments, UpdatePolicy::Incremental)
             .context("Cannot show Unity updates for the project"),
 
-        Command::Run(settings) => run_unity(settings).context("Cannot run Unity"),
+        Command::Run(settings) => run_unity(settings, verbosity).context("Cannot run Unity"),
 
         Command::New(settings) => {
-            new_project(settings).context("Cannot create the new Unity project")
+            new_project(settings, verbosity).context("Cannot create the new Unity project")
         }
 
-        Command::Open(settings) => open_project(settings).context("Cannot open the Unity project"),
+        Command::Open(settings) => {
+            open_project(settings, verbosity).context("Cannot open the Unity project")
+        }
 
-        Command::Build(settings) => build_project(&settings).context("Cannot build the project"),
+        Command::Build(settings) => {
+            build_project(&settings, verbosity).context("Cannot build the project")
+        }
 
-        Command::Test(settings) => run_tests(&settings).context("Cannot run tests"),
+        Command::Test(settings) => run_tests(&settings, verbosity).context("Cannot run tests"),
 
         Command::Add(arguments) => {
             add_to_project(&arguments).context("Cannot add the file to the project")
@@ -287,6 +292,23 @@ mod tests {
         use clap::Parser;
         let cli = Cli::try_parse_from(["ucom", "list", "--color", "never"]).unwrap();
         assert_eq!(cli.color, ColorChoice::Never);
+    }
+
+    #[test]
+    fn quiet_and_verbose_are_global_and_exclusive() {
+        use crate::cli::Verbosity;
+        use clap::Parser;
+        let verbosity = |args: &[&str]| {
+            Cli::try_parse_from(["ucom"].iter().chain(args)).map(|cli| cli.verbosity())
+        };
+
+        assert_eq!(verbosity(&["list"]).unwrap(), Verbosity::Normal);
+        assert_eq!(verbosity(&["-q", "list"]).unwrap(), Verbosity::Quiet);
+        assert_eq!(
+            verbosity(&["test", "editmode", "-v"]).unwrap(),
+            Verbosity::Verbose
+        );
+        assert!(verbosity(&["build", "webgl", "-q", "-v"]).is_err());
     }
 
     #[test]

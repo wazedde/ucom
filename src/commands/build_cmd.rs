@@ -8,10 +8,12 @@ use std::fs;
 use std::path::Path;
 use std::time::Instant;
 
+use crate::cli::Verbosity;
 use crate::cli_build::BuildArguments;
 use crate::commands::builder_script::{ensure_builder_supports, warn_if_builder_outdated};
 use crate::commands::project_setup::ProjectSetup;
 use crate::commands::release_issue::report_version_issues;
+use crate::commands::unity_command_builder::print_command_if_verbose;
 use crate::style_definitions::Tone;
 use crate::unity::find_unity_editor_process;
 use crate::utils::native_progress::{NativeProgressBar, NativeProgressState};
@@ -28,10 +30,10 @@ use plan::BuildPlan;
 use script::inject_build_script;
 
 /// Runs the build command.
-pub fn build_project(arguments: &BuildArguments) -> anyhow::Result<()> {
+pub fn build_project(arguments: &BuildArguments, verbosity: Verbosity) -> anyhow::Result<()> {
     let start_time = Instant::now();
     let setup = ProjectSetup::new(&arguments.project.dir)?;
-    let plan = BuildPlan::new(arguments, &setup.project)?;
+    let plan = BuildPlan::new(arguments, &setup.project, verbosity)?;
 
     let editor_pid = find_unity_editor_process(&setup.project);
 
@@ -59,6 +61,7 @@ pub fn build_project(arguments: &BuildArguments) -> anyhow::Result<()> {
         println!("{}", build_command_line(&build_command));
         return Ok(());
     }
+    print_command_if_verbose(&build_command, verbosity);
     let build_status = start_build_status("Building", &plan, &setup);
 
     let _progress_guard = NativeProgressBar::with_state(NativeProgressState::Indeterminate);
@@ -140,10 +143,11 @@ fn finish_build(
 fn start_build_status(label: &'static str, plan: &BuildPlan, setup: &ProjectSetup) -> StatusLine {
     let build_text = build_description(setup, plan.args.target);
 
-    if !plan.args.quiet {
+    let quiet = plan.verbosity.is_quiet();
+    if !quiet {
         print_status(Tone::Info, label, &build_text);
     }
-    StatusLine::new_if(plan.args.quiet, label, &build_text)
+    StatusLine::new_if(quiet, label, &build_text)
 }
 
 /// Name endings of the folders Unity writes next to a player that must not be shipped.

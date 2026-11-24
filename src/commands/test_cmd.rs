@@ -1,3 +1,5 @@
+use crate::cli::Verbosity;
+use crate::commands::unity_command_builder::print_command_if_verbose;
 use std::path::Path;
 use std::process::Command;
 use std::time::Instant;
@@ -19,7 +21,7 @@ use crate::utils::path_ext::PlatformConsistentPathExt;
 use crate::utils::spawn_cmd::{OnCancel, build_command_line, wait_with_stdout};
 use crate::utils::status_line::{StatusLine, print_status};
 
-pub fn run_tests(arguments: &TestArguments) -> anyhow::Result<()> {
+pub fn run_tests(arguments: &TestArguments, verbosity: Verbosity) -> anyhow::Result<()> {
     let start_time = Instant::now();
     let setup = ProjectSetup::new(&arguments.project.dir)?;
     let editor_exe = setup.editor_executable()?;
@@ -42,9 +44,10 @@ pub fn run_tests(arguments: &TestArguments) -> anyhow::Result<()> {
         return Ok(());
     }
 
+    print_command_if_verbose(&test_command, verbosity);
     let tests_result = {
         let _status = StatusLine::new_if(
-            !arguments.quiet,
+            !verbosity.is_quiet(),
             "Running",
             format!(
                 "{} tests for project in {}",
@@ -70,7 +73,7 @@ pub fn run_tests(arguments: &TestArguments) -> anyhow::Result<()> {
         );
     }
 
-    if !arguments.quiet {
+    if !verbosity.is_quiet() {
         print_results(
             arguments,
             start_time,

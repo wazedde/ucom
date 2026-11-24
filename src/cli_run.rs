@@ -15,10 +15,6 @@ pub struct RunArguments {
     #[arg(short = 'w', long)]
     pub wait: bool,
 
-    /// Suppress informational messages from ucom before launching Unity.
-    #[arg(short = 'q', long)]
-    pub quiet: bool,
-
     /// Show the command that would be executed to launch Unity without actually running it.
     #[arg(short = 'n', long)]
     pub dry_run: bool,

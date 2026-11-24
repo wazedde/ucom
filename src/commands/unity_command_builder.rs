@@ -1,3 +1,4 @@
+use crate::cli::Verbosity;
 use std::ffi::{OsStr, OsString};
 use std::path::PathBuf;
 use std::process::Command;
@@ -131,12 +132,17 @@ impl UnityCommandBuilder {
     }
 }
 
-/// Runs a Unity command, printing its command line unless `quiet`, and waits for it to exit
-/// if `wait`.
-pub fn execute_unity_command(cmd: Command, wait: bool, quiet: bool) -> anyhow::Result<()> {
-    if !quiet {
-        println!("Running: {}", spawn_cmd::build_command_line(&cmd));
+/// Prints the command line of a Unity command with `--verbose`.
+pub fn print_command_if_verbose(cmd: &Command, verbosity: Verbosity) {
+    if verbosity.is_verbose() {
+        println!("Running: {}", spawn_cmd::build_command_line(cmd));
     }
+}
+
+/// Runs a Unity command, printing its command line with `--verbose`, and waits for it to exit
+/// if `wait`.
+pub fn execute_unity_command(cmd: Command, wait: bool, verbosity: Verbosity) -> anyhow::Result<()> {
+    print_command_if_verbose(&cmd, verbosity);
 
     if wait {
         // An interactive editor may have unsaved work, so Ctrl+C only stops waiting for it.

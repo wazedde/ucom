@@ -182,6 +182,14 @@ Available options: `Development`, `AllowDebugging`, `ConnectWithProfiler`, `Show
 - `--mode <batch|editor>` - `editor` runs with a window and graphics (dialogs can interrupt the run)
 - `-t, --target <PLATFORM>` - Override build target
 
+## Global Options
+
+These work with every command, before or after the command name:
+
+- `--color <auto|always|never>` - When to use colour (see `NO_COLOR` and `CLICOLOR_FORCE` below)
+- `-q, --quiet` - Hide ucom's progress and informational messages; results and errors are still shown
+- `-v, --verbose` - Show more detail, such as the Unity command line that ucom runs
+
 ## Environment Variables
 
 - `UCOM_EDITOR_DIR` - Override Unity editor installation path

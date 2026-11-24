@@ -7,6 +7,7 @@ use std::process::Command;
 use anyhow::{anyhow, bail};
 use path_absolutize::Absolutize;
 
+use crate::cli::Verbosity;
 use crate::cli_build::{
     BuildArguments, BuildMode, BuildOpenTarget, BuildOptions, BuildScriptTarget,
     DEFAULT_BUILD_FUNCTION, InjectAction,
@@ -50,11 +51,16 @@ pub(super) struct BuildPlan<'a> {
     pub(super) output_path: PathBuf,
     pub(super) log_path: PathBuf,
     pub(super) options: BuildOptionFlags,
+    pub(super) verbosity: Verbosity,
 }
 
 impl<'a> BuildPlan<'a> {
     /// Creates the plan for building `project` with the given arguments.
-    pub(super) fn new(args: &'a BuildArguments, project: &ProjectPath) -> anyhow::Result<Self> {
+    pub(super) fn new(
+        args: &'a BuildArguments,
+        project: &ProjectPath,
+        verbosity: Verbosity,
+    ) -> anyhow::Result<Self> {
         let options = option_flags(args);
         Ok(Self {
             args,
@@ -66,6 +72,7 @@ impl<'a> BuildPlan<'a> {
             )?,
             log_path: resolve_log_path(args.log_file.as_deref(), args.target, project)?,
             options,
+            verbosity,
         })
     }
 
@@ -95,7 +102,7 @@ impl<'a> BuildPlan<'a> {
 
     /// Returns true if the Unity log should be shown while building in a new Unity process.
     pub(super) fn show_log(&self) -> bool {
-        !self.args.quiet
+        !self.verbosity.is_quiet()
             && matches!(
                 self.args.mode,
                 BuildMode::Batch | BuildMode::BatchNoGraphics
@@ -248,12 +255,13 @@ mod tests {
             let argv = ["ucom", "build", target, "-p", project.as_str()]
                 .into_iter()
                 .chain(rest.iter().copied());
-            let Some(CliCommand::Build(build_args)) = Cli::try_parse_from(argv).unwrap().command
-            else {
+            let cli = Cli::try_parse_from(argv).unwrap();
+            let verbosity = cli.verbosity();
+            let Some(CliCommand::Build(build_args)) = cli.command else {
                 panic!("not parsed as a build command");
             };
             // Leaked so the plan can borrow the arguments for the rest of the test.
-            BuildPlan::new(Box::leak(Box::new(build_args)), &self.project)
+            BuildPlan::new(Box::leak(Box::new(build_args)), &self.project, verbosity)
         }
     }
 
@@ -386,7 +394,7 @@ mod tests {
         let Some(CliCommand::Build(args)) = Cli::try_parse_from(argv).unwrap().command else {
             panic!("not parsed as a build command");
         };
-        let plan = BuildPlan::new(&args, &p.project).unwrap();
+        let plan = BuildPlan::new(&args, &p.project, Verbosity::Normal).unwrap();
 
         assert_eq!(plan.options.bits(), 1 | 0x200);
     }

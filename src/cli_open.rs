@@ -27,10 +27,6 @@ pub struct OpenArguments {
     #[arg(long)]
     pub quit: bool,
 
-    /// Suppress informational messages from ucom before launching Unity.
-    #[arg(short = 'q', long)]
-    pub quiet: bool,
-
     /// Show the command that would be executed without actually running it.
     #[arg(short = 'n', long)]
     pub dry_run: bool,

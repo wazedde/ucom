@@ -1,3 +1,4 @@
+use crate::cli::Verbosity;
 use crate::cli_run::RunArguments;
 use crate::commands::unity_command_builder::UnityCommandBuilder;
 use crate::commands::unity_command_builder::execute_unity_command;
@@ -5,7 +6,7 @@ use crate::unity::installations::Installations;
 use crate::utils::spawn_cmd::build_command_line;
 
 /// Runs the Unity Editor with the given arguments.
-pub fn run_unity(arguments: RunArguments) -> anyhow::Result<()> {
+pub fn run_unity(arguments: RunArguments, verbosity: Verbosity) -> anyhow::Result<()> {
     let unity_version = Installations::latest_installed_version(Some(&arguments.version_pattern))?;
     let editor_exe = unity_version.editor_executable_path()?;
 
@@ -18,9 +19,9 @@ pub fn run_unity(arguments: RunArguments) -> anyhow::Result<()> {
         return Ok(());
     }
 
-    if !arguments.quiet {
+    if !verbosity.is_quiet() {
         println!("Run Unity {unity_version}");
     }
 
-    execute_unity_command(run_command, arguments.wait, arguments.quiet)
+    execute_unity_command(run_command, arguments.wait, verbosity)
 }
