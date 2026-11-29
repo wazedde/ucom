@@ -110,7 +110,7 @@ real-unity:
 
     echo "== Batch build with a failing pre-build hook (must fail because of the hook)"
     if output=$("$ucom" build "$target" -p "$project" -q -o "$out/hook" --log-file "$out/hook.log" \
-        --build-args fail 2>&1); then
+        --pre-build-args fail 2>&1); then
         echo "Expected the build to fail" >&2; exit 1
     fi
     if ! grep -q "asked to fail" <<<"$output"; then

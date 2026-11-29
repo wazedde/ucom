@@ -62,10 +62,10 @@ pub(super) fn build_via_editor(
         log_path: editor_log.clone(),
         build_options: plan.options.bits(),
         development_build: plan.options.contains(BuildOptions::Development),
-        force_platform_switch: plan.args.force_editor_build,
-        force_play_mode_exit: plan.args.force_editor_build,
-        wait_for_compilation: plan.args.force_editor_build,
-        pre_build_args: plan.args.build_args.clone().unwrap_or_default(),
+        force_platform_switch: plan.args.force,
+        force_play_mode_exit: plan.args.force,
+        wait_for_compilation: plan.args.force,
+        pre_build_args: plan.args.pre_build_args.clone().unwrap_or_default(),
     };
     let command_json = serde_json::to_string_pretty(&command).context(
         "Failed to create the build command for the Unity editor; are all paths valid UTF-8?",
@@ -123,17 +123,17 @@ fn ensure_editor_builder_installed(setup: &ProjectSetup) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The builder script version from which the editor runs the pre-build method with `--build-args`.
+/// The builder script version from which the editor runs the pre-build method with `--pre-build-args`.
 const PRE_BUILD_ARGS_SCRIPT_VERSION: u32 = 2;
 
 /// Warns about flags that change the build but are not supported when building via the editor,
 /// also by the installed builder script (`script_version`).
 fn warn_unsupported_editor_build_flags(plan: &BuildPlan, script_version: Option<u32>) {
     let mut unsupported = plan.unsupported_in_editor();
-    if plan.args.build_args.is_some()
+    if plan.args.pre_build_args.is_some()
         && script_version.is_some_and(|v| v < PRE_BUILD_ARGS_SCRIPT_VERSION)
     {
-        unsupported.push("--build-args (the installed UnityBuilder.cs is too old)");
+        unsupported.push("--pre-build-args (the installed UnityBuilder.cs is too old)");
     }
     if !unsupported.is_empty() {
         warn_non_fatal!(
@@ -628,7 +628,7 @@ mod tests {
         let json = r#"{
             "uuid": "1234",
             "status": "error",
-            "message": "Unity editor is in Play Mode. Use --force-editor-build to exit play mode.",
+            "message": "Unity editor is in Play Mode. Use --force to exit play mode.",
             "error_code": "IN_PLAY_MODE",
             "platform_switched": false,
             "original_platform": "",

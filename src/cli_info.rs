@@ -10,11 +10,11 @@ pub struct InfoArguments {
     pub project: ProjectArg,
 
     /// Recursively search directories for the Unity project.
-    #[arg(short = 'R', long)]
+    #[arg(short = 'r', long)]
     pub recursive: bool,
 
     /// Set the level of detail for displaying package information.
-    #[arg(long, default_value = "no-unity", env = ENV_PACKAGE_LEVEL)]
+    #[arg(long, default_value = "custom", env = ENV_PACKAGE_LEVEL)]
     pub packages: PackagesInfoLevel,
 
     /// Generate a Markdown report with available updates.
@@ -29,15 +29,15 @@ pub enum PackagesInfoLevel {
     #[strum(serialize = "none")]
     None,
 
-    /// Display information only for non-Unity packages (e.g., custom, third-party).
-    #[value(name = "no-unity")]
-    #[strum(serialize = "no-unity")]
-    ExcludingUnity,
+    /// Display information only for non-Unity packages (e.g., local, git, third-party).
+    #[value(name = "custom")]
+    #[strum(serialize = "custom")]
+    Custom,
 
     /// Display information for non-Unity and Unity registry packages.
-    #[value(name = "inc-unity")]
-    #[strum(serialize = "inc-unity")]
-    IncludingUnity,
+    #[value(name = "registry")]
+    #[strum(serialize = "registry")]
+    Registry,
 
     /// Display information for all packages, including built-in and dependencies.
     #[value(name = "all")]

@@ -37,7 +37,7 @@ pub fn with_highlighted_help(command: Command, style: Style) -> Command {
 /// Highlights option names and single-quoted values in `text` with `style`.
 ///
 /// - An option name starts after whitespace, `(`, `[` or at the start: `--` and a letter, then
-///   letters, digits and `-` (`--force-editor-build`), or `-` and one letter that is not followed
+///   letters, digits and `-` (`--pre-build-args`), or `-` and one letter that is not followed
 ///   by another letter or digit (`-y`). Unity's own arguments (`-buildTarget`) are left alone.
 /// - A quoted value opens with `'` after whitespace, `(` or at the start, and closes with `'`
 ///   before whitespace, punctuation or the end. So the apostrophe in "project's" or "don't" does not
@@ -151,10 +151,7 @@ mod tests {
             "Use <-y> to skip (or <--yes)>"
         );
         assert_eq!(marked("(--yes)"), "<(--yes)>");
-        assert_eq!(
-            marked("with --force-editor-build"),
-            "with <--force-editor-build>"
-        );
+        assert_eq!(marked("with --pre-build-args"), "with <--pre-build-args>");
         assert_eq!(marked("-n first"), "<-n> first");
     }
 

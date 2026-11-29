@@ -305,7 +305,7 @@ namespace Ucom
         Debug,
     }
 
-    /// <summary>Marks the method that runs just before each build, with the --build-args string.</summary>
+    /// <summary>Marks the method that runs just before each build, with the --pre-build-args string.</summary>
     /// <remarks>There can be only one such method; it must be static and take a single string.</remarks>
     /// <example><c>[UcomPreProcessBuild] public static void PreProcessBuild(string args) { }</c></example>
     [AttributeUsage(AttributeTargets.Method)]
@@ -525,7 +525,7 @@ namespace Ucom
             {
                 WriteErrorResult(cmd.uuid,
                     "IN_PLAY_MODE",
-                    "Unity editor is in Play Mode. Use --force-editor-build to exit play mode.");
+                    "Unity editor is in Play Mode. Use --force to exit play mode.");
                 return;
             }
 
@@ -533,7 +533,7 @@ namespace Ucom
             {
                 WriteErrorResult(cmd.uuid,
                     "COMPILING",
-                    "Unity editor is compiling. Use --force-editor-build to wait for compilation.");
+                    "Unity editor is compiling. Use --force to wait for compilation.");
                 return;
             }
 
@@ -548,7 +548,7 @@ namespace Ucom
             {
                 WriteErrorResult(cmd.uuid,
                     "PLATFORM_MISMATCH",
-                    $"Editor is in {active} mode, but build target is {target}. Use --force-editor-build to switch platforms.");
+                    $"Editor is in {active} mode, but build target is {target}. Use --force to switch platforms.");
                 return;
             }
 

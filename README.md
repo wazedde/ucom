@@ -51,7 +51,7 @@ ucom build webgl                                   # Build for WebGL
 ucom build webgl -p ~/Projects/MyGame              # Build another project
 ucom build android -d                              # Development build
 ucom build ios --mode editor-quit                  # Build in editor, then quit
-ucom build android --force-editor-build            # Allow platform switch in open editor
+ucom build android --force                         # Allow platform switch in open editor
 ```
 
 ### Testing
@@ -67,7 +67,7 @@ ucom test playmode --categories "!Slow;UI"         # Filter by category
 
 ```bash
 ucom list                                          # List installed versions
-ucom list --updates                                # Check for updates
+ucom list --status                                 # Check installed versions for updates
 ucom list --latest                                 # Show latest releases
 ucom list --available -u '2022.3.*'                # Show all 2022.3 releases
 ucom install 2022.3.5f1                            # Install specific version
@@ -117,9 +117,9 @@ Requirements:
 
 Flags:
 
-- `--force-editor-build` - Allow platform switching and play mode exit, and wait for script compilation
-- `--build-args` - Passed to the `[UcomPreProcessBuild]` method. As in batch builds, that method runs before every
-  build, with an empty argument when `--build-args` is not set
+- `-f, --force` - Allow platform switching and play mode exit, and wait for script compilation
+- `--pre-build-args` - Passed to the `[UcomPreProcessBuild]` method. As in batch builds, that method runs before every
+  build, with an empty argument when `--pre-build-args` is not set
 - `--dry-run` - Show the command that would be sent to the editor, without building
 - `--clean` - Clean the output directory after a successful build
 - `--quiet` - Show a status line instead of progress messages
@@ -148,14 +148,14 @@ Not applicable when building via the open editor:
 - `-d, --development` - Development build
 - `--run` - Run after build
 - `--show` - Open output folder
-- `--debugging` - Enable remote debugging
+- `--allow-debugging` - Enable remote debugging
 - `--profiling` - Enable profiler
 - `-o, --output <DIR>` - Custom output path
 - Without `-o`, builds go to `Builds/Release/<target>`, or `Builds/Debug/<target>` for a development build
 
 ### Build Options
 
-Use `-O` to set Unity BuildOptions:
+Use `-O, --options` to set Unity BuildOptions:
 
 ```bash
 ucom build webgl -O Development,AllowDebugging
@@ -197,7 +197,7 @@ These work with every command, before or after the command name:
 
 - `UCOM_EDITOR_DIR` - Override Unity editor installation path
 - `UCOM_BUILD_TARGET` - Default build target
-- `UCOM_PACKAGE_LEVEL` - Package info detail level (none, no-unity, inc-unity, all)
+- `UCOM_PACKAGE_LEVEL` - Package info detail level (none, custom, registry, all)
 - `NO_COLOR` - Non-empty: no colour with `--color auto` (the default)
 - `CLICOLOR_FORCE` - Non-empty: colour also in pipes and files with `--color auto`; `NO_COLOR` still wins
 

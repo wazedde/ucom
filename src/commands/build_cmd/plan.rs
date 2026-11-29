@@ -135,8 +135,10 @@ impl<'a> BuildPlan<'a> {
                 .add_arg(self.options.bits().to_string());
         }
 
-        if let Some(build_args) = &self.args.build_args {
-            builder = builder.add_arg("--ucom-pre-build-args").add_arg(build_args);
+        if let Some(pre_build_args) = &self.args.pre_build_args {
+            builder = builder
+                .add_arg("--ucom-pre-build-args")
+                .add_arg(pre_build_args);
         }
 
         builder = match self.args.mode {
@@ -211,7 +213,7 @@ fn resolve_output_path(
     Ok(output_dir)
 }
 
-/// Combines the shortcut flags (`--development`, `--run`, ...) with `--build-options`.
+/// Combines the shortcut flags (`--development`, `--run`, ...) with `--options`.
 fn option_flags(args: &BuildArguments) -> BuildOptionFlags {
     let shortcuts = [
         (args.run_player, BuildOptions::AutoRunPlayer),
@@ -500,7 +502,7 @@ mod tests {
             .plan(&[
                 "android",
                 "-d",
-                "--build-args",
+                "--pre-build-args",
                 "v1.2",
                 "--method",
                 "My.Builder.Build",
@@ -577,14 +579,14 @@ mod tests {
                 "macos",
                 "--method",
                 "My.Builder.Build",
-                "--build-args",
+                "--pre-build-args",
                 "x",
                 "--",
                 "-extra",
             ])
             .unwrap();
 
-        // `--build-args` is sent to the editor.
+        // `--pre-build-args` is sent to the editor.
         assert_eq!(
             plan.unsupported_in_editor(),
             ["--method", "additional Unity arguments"]

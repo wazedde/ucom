@@ -5,16 +5,17 @@ use crate::unity::VersionPattern;
 
 #[derive(Args)]
 pub struct ListArguments {
-    /// List the installed versions and the available updates for each.
-    #[arg(long, conflicts_with_all = ["latest", "available"])]
-    pub updates: bool,
+    /// List the installed versions with their update status: the available updates for each,
+    /// or that it is up to date.
+    #[arg(short = 's', long, conflicts_with_all = ["latest", "available"])]
+    pub status: bool,
 
     /// List the latest available version of each major.minor release series.
-    #[arg(long, conflicts_with = "available")]
+    #[arg(short = 'l', long, conflicts_with = "available")]
     pub latest: bool,
 
     /// List all available Unity versions from the release data.
-    #[arg(long)]
+    #[arg(short = 'a', long)]
     pub available: bool,
 
     /// Filter versions by a version or pattern (e.g., '2022.3', '2022.3.5f1', '2022.3.*', '202*').
@@ -32,7 +33,7 @@ pub struct ListArguments {
 impl ListArguments {
     /// Which versions to list, from the flags.
     pub const fn list_type(&self) -> ListType {
-        if self.updates {
+        if self.status {
             ListType::Updates
         } else if self.latest {
             ListType::Latest

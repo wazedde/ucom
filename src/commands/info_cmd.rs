@@ -242,7 +242,7 @@ impl PackagesInfoLevel {
         match self {
             Self::None => false,
 
-            Self::ExcludingUnity => {
+            Self::Custom => {
                 package.depth == 0
                     && package.source.is_some_and(|ps| {
                         ps < PackageSource::Registry
@@ -254,7 +254,7 @@ impl PackagesInfoLevel {
                     })
             }
 
-            Self::IncludingUnity => {
+            Self::Registry => {
                 package.depth == 0
                     && package.source.is_some_and(|ps| {
                         ps < PackageSource::Builtin || name.starts_with("com.unity.feature.")

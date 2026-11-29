@@ -352,7 +352,10 @@ mod tests {
         };
 
         assert_eq!(list_type(&["list"]).unwrap(), ListType::Installed);
-        assert_eq!(list_type(&["ls", "--updates"]).unwrap(), ListType::Updates);
+        assert_eq!(list_type(&["ls", "--status"]).unwrap(), ListType::Updates);
+        assert_eq!(list_type(&["ls", "-s"]).unwrap(), ListType::Updates);
+        assert_eq!(list_type(&["ls", "-l"]).unwrap(), ListType::Latest);
+        assert_eq!(list_type(&["ls", "-a"]).unwrap(), ListType::Available);
         assert_eq!(
             list_type(&["editor", "list", "--latest"]).unwrap(),
             ListType::Latest
