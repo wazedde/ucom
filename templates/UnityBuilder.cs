@@ -20,11 +20,11 @@ using Debug = UnityEngine.Debug;
 // ReSharper disable once CheckNamespace
 namespace Ucom
 {
-    /// <summary>Build companion script for ucom, which reads its "[Builder]" lines from the build log.</summary>
+    /// <summary>Build companion script for ucom: builds, logs "[Builder]" lines for the build log and writes the result.</summary>
     public static class UnityBuilder
     {
-        /// <summary>Script version; ucom warns about older copies (BUILDER_SCRIPT_VERSION in commands/builder_script.rs).</summary>
-        public const int ScriptVersion = 2;
+        /// <summary>Script version; ucom refuses to build with older copies (BUILDER_SCRIPT_VERSION in commands/builder_script.rs).</summary>
+        public const int ScriptVersion = 3;
 
         // Command line arguments that ucom passes to Build().
         private const string BuildOutputArg = "--ucom-build-output"; // The output directory.
@@ -32,6 +32,7 @@ namespace Ucom
         private const string BuildOptionsArg = "--ucom-build-options"; // Combined BuildOptions as an int.
         private const string PreBuildArgs = "--ucom-pre-build-args"; // Passed to the UcomPreProcessBuild method.
         private const string AddDefinesArg = "--ucom-add-defines"; // Extra scripting define symbols, ';'-separated.
+        private const string ResultFileArg = "--ucom-result-file"; // Where Build() writes its ResultFile.
 
         // The supported build targets: their directory in Builds/ and the extension of the build output.
         // A null extension means the output is a directory.
@@ -46,19 +47,32 @@ namespace Ucom
             [BuildTarget.WebGL] = ("WebGL", null),
         };
 
-        /// <summary>This method is called by ucom to build the project.</summary>
+        /// <summary>This method is called by ucom to build the project in a new Unity process.</summary>
+        /// <remarks>
+        /// It always ends by writing a result to the file given with --ucom-result-file: that is how ucom knows
+        /// the build has ended, also when Unity keeps running afterwards.
+        /// </remarks>
         [UsedImplicitly]
         public static void Build()
         {
             var args = Environment.GetCommandLineArgs();
-            var active = EditorUserBuildSettings.activeBuildTarget;
-            var invalidArgs = false;
+            var result = new ResultFile { original_platform = EditorUserBuildSettings.activeBuildTarget.ToString() };
+            var builderLines = new StringBuilder();
+            BuildAndLog(result, builderLines, () => BuildFromArgs(args, result, builderLines));
 
-            void Fail(string message)
-            {
-                Log($"[Builder] Error: {message}", LogType.Error);
-                invalidArgs = true;
-            }
+            if (args.TryGetArgValue(ResultFileArg, out var resultPath))
+                WriteJsonFile(result, resultPath);
+
+            if (args.Contains("-quit"))
+                EditorApplication.Exit(result.status == "success" ? 0 : 1);
+        }
+
+        /// <summary>Builds as the command line arguments ask, filling in <paramref name="result"/>.</summary>
+        private static void BuildFromArgs(string[] args, ResultFile result, StringBuilder builderLines)
+        {
+            var active = EditorUserBuildSettings.activeBuildTarget;
+
+            void Fail(string message) => SetFailed(result, builderLines, "INVALID_ARGUMENTS", message);
 
             if (!args.TryGetArgValue(BuildOutputArg, out var outputDirectory))
                 Fail($"Output path '{BuildOutputArg} <path>' not specified.");
@@ -82,16 +96,21 @@ namespace Ucom
                     Fail($"Invalid build options: {BuildOptionsArg} {optionsValue}");
             }
 
+            if (result.status == "failed")
+                return;
+
+            if (!TryGetBuildLocationPath(outputDirectory, Application.productName, active, out var path))
+            {
+                SetFailed(result, builderLines, "BUILD_FAILED", $"Build target '{active}' is not supported for building.");
+                return;
+            }
+
             var extraScriptingDefines = args.TryGetArgValue(AddDefinesArg, out var defines) ? defines.Split(';') : null;
             if (!args.TryGetArgValue(PreBuildArgs, out var preBuildArgs))
                 preBuildArgs = "";
+            args.TryGetArgValue("-logFile", out var logFile);
 
-            var succeeded = !invalidArgs
-                            && TryGetBuildLocationPath(outputDirectory, Application.productName, active, out var path)
-                            && Build(path, GetActiveScenes(), options, extraScriptingDefines, preBuildArgs);
-
-            if (args.Contains("-quit"))
-                EditorApplication.Exit(succeeded ? 0 : 1);
+            BuildPlayer(path, GetActiveScenes(), active, options, extraScriptingDefines, preBuildArgs, logFile, result, builderLines);
         }
 
         /// <summary>Builds the application for the <see cref="EditorUserBuildSettings.activeBuildTarget"/>.</summary>
@@ -107,43 +126,135 @@ namespace Ucom
             string[] extraScriptingDefines = null,
             string preBuildArgs = "")
         {
-            if (scenes.Length == 0)
+            var result = new ResultFile();
+            var builderLines = new StringBuilder();
+            BuildAndLog(result,
+                builderLines,
+                () => BuildPlayer(locationPathName,
+                    scenes,
+                    EditorUserBuildSettings.activeBuildTarget,
+                    options,
+                    extraScriptingDefines,
+                    preBuildArgs,
+                    null,
+                    result,
+                    builderLines));
+            return result.status == "success";
+        }
+
+        /// <summary>Runs <paramref name="build"/>, an exception failing the result, then logs the "[Builder]" lines.</summary>
+        private static void BuildAndLog(ResultFile result, StringBuilder builderLines, Action build)
+        {
+            try
             {
-                Log("[Builder] Error: no scenes to build specified.", LogType.Error);
-                return false;
+                build();
+            }
+            catch (Exception e)
+            {
+                SetFailed(result, builderLines, "BUILD_FAILED", $"Build exception: {e.Message}", e.ToString());
             }
 
-            var buildPlayerOptions = new BuildPlayerOptions
+            LogBuilderLines(result, builderLines);
+        }
+
+        /// <summary>
+        /// Builds the player: the build all ways of building share. Fills in <paramref name="result"/> and adds the
+        /// "[Builder]" lines (errors and the build report) to <paramref name="builderLines"/>. Exceptions are left to
+        /// the caller.
+        /// </summary>
+        /// <param name="logFile">The log file to mention in the build report, or <c>null</c>.</param>
+        internal static void BuildPlayer(string locationPathName,
+            string[] scenes,
+            BuildTarget target,
+            BuildOptions options,
+            string[] extraScriptingDefines,
+            string preBuildArgs,
+            string logFile,
+            ResultFile result,
+            StringBuilder builderLines)
+        {
+            if (scenes.Length == 0)
+            {
+                SetFailed(result, builderLines, "BUILD_FAILED", "No scenes to build specified.");
+                return;
+            }
+
+            var preBuildError = RunPreProcessBuildMethod(preBuildArgs ?? "");
+            if (preBuildError != null)
+            {
+                SetFailed(result, builderLines, "BUILD_FAILED", preBuildError);
+                return;
+            }
+
+            var buildStart = EditorApplication.timeSinceStartup;
+            var report = BuildPipeline.BuildPlayer(new BuildPlayerOptions
             {
                 scenes = scenes,
                 extraScriptingDefines = extraScriptingDefines,
                 options = options,
                 locationPathName = locationPathName,
-                target = EditorUserBuildSettings.activeBuildTarget,
-            };
+                target = target,
+            });
 
-            var preBuildError = RunPreProcessBuildMethod(preBuildArgs);
-            if (preBuildError != null)
+            var summary = report.summary;
+            var succeeded = summary.result == BuildResult.Succeeded;
+            result.build_time_seconds = (float)(EditorApplication.timeSinceStartup - buildStart);
+            result.output_path = locationPathName;
+            result.build_result = summary.result.ToString();
+            result.platform = summary.platform.ToString();
+            result.total_size = summary.totalSize;
+            result.total_errors = summary.totalErrors;
+            result.total_warnings = summary.totalWarnings;
+            result.status = succeeded ? "success" : "failed";
+            result.error_code = succeeded ? null : "BUILD_FAILED";
+            result.message = succeeded ? "Build completed successfully" : "Build failed.";
+
+            builderLines.Append(FormatBuildResult(report, logFile));
+        }
+
+        /// <summary>Marks the result as failed and adds an error line for the build log.</summary>
+        /// <remarks>The first failure gives the result its error code and message.</remarks>
+        /// <param name="detail">The text for the log line, if it differs from <paramref name="message"/>.</param>
+        internal static void SetFailed(ResultFile result,
+            StringBuilder builderLines,
+            string errorCode,
+            string message,
+            string detail = null)
+        {
+            if (result.status != "failed")
             {
-                Log($"[Builder] Error: {preBuildError}", LogType.Error);
-                return false;
+                result.status = "failed";
+                result.error_code = errorCode;
+                result.message = message;
             }
 
-            BuildReport report;
+            builderLines.AppendLine($"[Builder] Error: {detail ?? message}");
+        }
+
+        /// <summary>Logs the "[Builder]" lines of a build, as errors if it failed.</summary>
+        internal static void LogBuilderLines(ResultFile result, StringBuilder builderLines)
+        {
+            var lines = builderLines.ToString();
+            if (lines.Length > 0)
+                Log(lines.TrimEnd(), result.status == "success" ? LogType.Log : LogType.Error);
+        }
+
+        /// <summary>Writes a file that ucom reads as JSON, through a temporary file, so ucom never reads half of it.</summary>
+        internal static void WriteJsonFile(object value, string path)
+        {
             try
             {
-                report = BuildPipeline.BuildPlayer(buildPlayerOptions);
+                var json = JsonUtility.ToJson(value, true);
+                var tempPath = path + ".tmp";
+                File.WriteAllText(tempPath, json);
+                if (File.Exists(path))
+                    File.Delete(path);
+                File.Move(tempPath, path);
             }
             catch (Exception e)
             {
-                Log($"[Builder] Error: {e}", LogType.Exception);
-                return false;
+                Debug.LogError($"[Ucom] Failed to write {path}: {e.Message}");
             }
-
-            Environment.GetCommandLineArgs().TryGetArgValue("-logFile", out var logFile);
-            var succeeded = report.summary.result == BuildResult.Succeeded;
-            Log(FormatBuildResult(report, logFile), succeeded ? LogType.Log : LogType.Error);
-            return succeeded;
         }
 
         /// <summary>Formats the error lines and the "[Builder] Build Report" block that ucom reads.</summary>
@@ -317,6 +428,7 @@ namespace Ucom
     {
         // Command and result files are named <prefix><uuid>.json; ucom uses the same names (build_cmd/editor.rs).
         private const string CommandFilePrefix = "build-";
+        private const string StartedFileSuffix = "-started.json"; // build-<uuid>-started.json, next to the result.
         private const double PollIntervalSeconds = 1.0;
         private const double CleanupIntervalSeconds = 3600.0;
         private static readonly string CommandDir = Path.Combine(Application.dataPath, "..", "Temp", "ucom-commands");
@@ -561,6 +673,10 @@ namespace Ucom
             // is copied to the log file that ucom asked for.
             var hasConsoleLog = TryGetConsoleLogEnd(out var consoleLogPath, out var logStart);
 
+            // Tells ucom that the build has started, and where it can follow the editor's log meanwhile.
+            UnityBuilder.WriteJsonFile(new StartedFile { uuid = cmd.uuid, editor_log_path = consoleLogPath, log_start = logStart },
+                Path.Combine(ResultDir, $"{CommandFilePrefix}{cmd.uuid}{StartedFileSuffix}"));
+
             var result = new ResultFile
             {
                 uuid = cmd.uuid,
@@ -578,16 +694,15 @@ namespace Ucom
             }
             catch (Exception e)
             {
-                SetFailed(result, builderLines, "BUILD_FAILED", $"Build exception: {e.Message}", e.ToString());
+                UnityBuilder.SetFailed(result, builderLines, "BUILD_FAILED", $"Build exception: {e.Message}", e.ToString());
             }
 
             // ucom reads the log only after the result has been written, so it is written in place.
-            var lines = builderLines.ToString();
-            result.log_written = hasConsoleLog && TryCopyLogSince(consoleLogPath, logStart, lines, cmd.log_path);
+            result.log_written = hasConsoleLog
+                                 && TryCopyLogSince(consoleLogPath, logStart, builderLines.ToString(), cmd.log_path);
 
             // Logged after the copy, so the lines appear in the log file only once.
-            if (lines.Length > 0)
-                UnityBuilder.Log(lines.TrimEnd(), result.status == "success" ? LogType.Log : LogType.Error);
+            UnityBuilder.LogBuilderLines(result, builderLines);
 
             WriteResult(result);
         }
@@ -604,7 +719,7 @@ namespace Ucom
                 var switchStart = EditorApplication.timeSinceStartup;
                 if (!TrySwitchPlatform(target, out var switchError))
                 {
-                    SetFailed(result, builderLines, "PLATFORM_SWITCH_FAILED", switchError);
+                    UnityBuilder.SetFailed(result, builderLines, "PLATFORM_SWITCH_FAILED", switchError);
                     return;
                 }
 
@@ -615,51 +730,20 @@ namespace Ucom
 
             if (!UnityBuilder.TryGetBuildLocationPath(cmd.output_path, Application.productName, target, out var path))
             {
-                SetFailed(result, builderLines, "BUILD_FAILED", $"Build target '{target}' is not supported for building.");
+                UnityBuilder.SetFailed(result, builderLines, "BUILD_FAILED", $"Build target '{target}' is not supported for building.");
                 return;
             }
 
-            // Checked before the pre-build method runs, as in a batch build.
-            var scenes = UnityBuilder.GetActiveScenes();
-            if (scenes.Length == 0)
-            {
-                SetFailed(result, builderLines, "BUILD_FAILED", "No scenes to build specified.");
-                return;
-            }
-
-            // Run after the platform switch, as in a batch build, which starts on the build target.
-            var preBuildError = UnityBuilder.RunPreProcessBuildMethod(cmd.pre_build_args ?? "");
-            if (preBuildError != null)
-            {
-                SetFailed(result, builderLines, "BUILD_FAILED", preBuildError);
-                return;
-            }
-
-            // Exceptions are handled by the caller, which still copies the log.
-            var buildStart = EditorApplication.timeSinceStartup;
-            var report = BuildPipeline.BuildPlayer(new BuildPlayerOptions
-            {
-                scenes = scenes,
-                locationPathName = path,
-                target = target,
-                options = (BuildOptions)cmd.build_options
-            });
-
-            var summary = report.summary;
-            var succeeded = summary.result == BuildResult.Succeeded;
-            result.build_time_seconds = (float)(EditorApplication.timeSinceStartup - buildStart);
-            result.output_path = path;
-            result.build_result = summary.result.ToString();
-            result.platform = summary.platform.ToString();
-            result.total_size = summary.totalSize;
-            result.total_errors = summary.totalErrors;
-            result.total_warnings = summary.totalWarnings;
-            result.status = succeeded ? "success" : "failed";
-            result.error_code = succeeded ? null : "BUILD_FAILED";
-            result.message = succeeded ? "Build completed successfully" : "Build failed. Check Unity console for errors.";
-
-            // The log file is left out: ucom prints its path once it has moved the log into place.
-            builderLines.Append(UnityBuilder.FormatBuildResult(report, null));
+            // The log file is left out of the report: ucom prints its path once it has moved the log into place.
+            UnityBuilder.BuildPlayer(path,
+                UnityBuilder.GetActiveScenes(),
+                target,
+                (BuildOptions)cmd.build_options,
+                null,
+                cmd.pre_build_args,
+                null,
+                result,
+                builderLines);
         }
 
         private static bool TrySwitchPlatform(BuildTarget target, out string error)
@@ -674,20 +758,6 @@ namespace Ucom
                 error = null;
 
             return error == null;
-        }
-
-        /// <summary>Marks the result as failed and adds an error line for the build log.</summary>
-        /// <param name="detail">The text for the log line, if it differs from <paramref name="message"/>.</param>
-        private static void SetFailed(ResultFile result,
-            StringBuilder builderLines,
-            string errorCode,
-            string message,
-            string detail = null)
-        {
-            result.status = "failed";
-            result.error_code = errorCode;
-            result.message = message;
-            builderLines.AppendLine($"[Builder] Error: {detail ?? message}");
         }
 
         /// <summary>Gets the path and current length of the log file the editor writes to.</summary>
@@ -771,26 +841,8 @@ namespace Ucom
         private static void WriteErrorResult(string uuid, string errorCode, string message) =>
             WriteResult(new ResultFile { uuid = uuid, status = "error", error_code = errorCode, message = message });
 
-        private static void WriteResult(ResultFile result)
-        {
-            try
-            {
-                var json = JsonUtility.ToJson(result, true);
-                var resultPath = Path.Combine(ResultDir, $"{CommandFilePrefix}{result.uuid}.json");
-                var tempPath = Path.Combine(ResultDir, $"{CommandFilePrefix}{result.uuid}.tmp");
-
-                // Write to a temporary file and rename it into place, so ucom never
-                // reads a partially written result.
-                File.WriteAllText(tempPath, json);
-                if (File.Exists(resultPath))
-                    File.Delete(resultPath);
-                File.Move(tempPath, resultPath);
-            }
-            catch (Exception e)
-            {
-                Debug.LogError($"[Ucom] Failed to write result: {e.Message}");
-            }
-        }
+        private static void WriteResult(ResultFile result) =>
+            UnityBuilder.WriteJsonFile(result, Path.Combine(ResultDir, $"{CommandFilePrefix}{result.uuid}.json"));
     }
 
     // The command ucom sends (EditorCommand in build_cmd/editor.rs). Its timestamp and
@@ -811,7 +863,17 @@ namespace Ucom
         public string pre_build_args;
     }
 
-    // The result ucom reads (EditorBuildResult in build_cmd/editor.rs).
+    // Written when the editor starts a build command (StartedFile in build_cmd/editor.rs): the log ucom follows meanwhile.
+    [Serializable]
+    [SuppressMessage("ReSharper", "InconsistentNaming")]
+    public class StartedFile
+    {
+        public string uuid;
+        public string editor_log_path; // Empty if the editor writes no log file.
+        public long log_start;
+    }
+
+    // The result ucom reads (BuildResult in build_cmd/result.rs), for builds in a new Unity process and in an open editor.
     [Serializable]
     [SuppressMessage("ReSharper", "InconsistentNaming")]
     public class ResultFile

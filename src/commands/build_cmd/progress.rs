@@ -1,18 +1,27 @@
-//! Progress of a batch build, read from Unity's log while Unity writes it: the stage Unity
-//! reports, what it is doing in that stage, and errors as they appear.
+//! Progress of a build, read from Unity's log while Unity writes it: the stage Unity reports,
+//! what it is doing in that stage, and errors as they appear.
 
 use std::fmt::{self, Display, Formatter, Write};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
 use super::build_log::{BUILDER_ERROR_PREFIX, line_is_build_error, same_error};
+use crate::cli::Verbosity;
+use crate::cli_build::BuildMode;
 use crate::style_definitions::{Styled, Tone};
 use crate::utils::native_progress::{NativeProgressBar, NativeProgressState};
-use crate::utils::spawn_cmd::LogSink;
+use crate::utils::spawn_cmd::{EchoLog, LogSink};
 use crate::utils::status_line::{Indented, StatusLine, print_line, print_status};
 
 /// The stage before Unity reports one: starting, importing and compiling scripts.
 const STARTING: &str = "Starting Unity";
+
+/// The stage of a build in an open editor before the editor starts building.
+const WAITING_FOR_EDITOR: &str = "Waiting for the editor";
+
+/// Stages of a build in Unity with a window, from the lines Unity logs as it starts them.
+const SWITCHING_PLATFORM: &str = "Switching platform";
+const BUILDING_PLAYER: &str = "Building player";
 
 /// How long the name of the last finished step is shown when no other step follows.
 const STALE_STEP: Duration = Duration::from_secs(3);
@@ -24,6 +33,8 @@ const SLOW_STAGE: Duration = Duration::from_secs(5);
 /// terminal's progress indicator while Unity counts its steps, and each new error line. When
 /// stdout is not a terminal, each stage is printed on a line of its own instead.
 pub struct BuildProgress {
+    /// Where the build runs, which decides what its log shows.
+    build_in: BuildIn,
     stage: Option<String>,
     stage_started: Instant,
     /// How long each finished stage took, in the order they ran.
@@ -49,9 +60,10 @@ pub struct BuildSummary {
 impl BuildProgress {
     /// Starts showing progress for a build. The status line is shown on a terminal; stages are
     /// printed on their own lines elsewhere, unless `quiet`.
-    pub fn new(quiet: bool) -> Self {
-        let status = StatusLine::new("Building", STARTING);
+    fn new(quiet: bool, build_in: BuildIn) -> Self {
+        let status = StatusLine::new("Building", build_in.first_stage());
         Self {
+            build_in,
             stage: None,
             stage_started: Instant::now(),
             stage_times: Vec::new(),
@@ -66,19 +78,15 @@ impl BuildProgress {
 
     /// Takes in one log line. Adds a line to print to `printed`.
     fn line(&mut self, line: &str, printed: &mut String) {
-        match parse_line(line) {
-            // Unity can report the stage it is in again; that continues the stage.
-            Some(LogLine::Stage(stage)) if self.stage.as_deref() == Some(stage) => {}
-            Some(LogLine::Stage(stage)) => {
-                // A stage Unity returns to has an entry in `stage_times`: it was printed.
-                if self.print_stages && !self.stage_times.iter().any(|(n, _)| n == stage) {
-                    let _ = writeln!(printed, "{}", Indented(stage));
-                }
-                self.end_stage(Instant::now());
-                self.stage = Some(stage.to_owned());
-                self.step = None;
-                self.activity = None;
-            }
+        let parsed = if self.build_in.has_window() {
+            window_stage(line)
+                .map(LogLine::Stage)
+                .or_else(|| parse_line(line))
+        } else {
+            parse_line(line)
+        };
+        match parsed {
+            Some(LogLine::Stage(stage)) => self.enter_stage(stage, printed),
             Some(LogLine::Step(step)) => {
                 self.step = Some((step, Instant::now()));
                 self.activity = None;
@@ -111,9 +119,25 @@ impl BuildProgress {
         }
     }
 
+    /// Starts `stage`, and adds a line to print to `printed` if stages are printed. Unity can
+    /// report the stage it is in again; that continues the stage.
+    fn enter_stage(&mut self, stage: &str, printed: &mut String) {
+        if self.stage.as_deref() == Some(stage) {
+            return;
+        }
+        // A stage Unity returns to has an entry in `stage_times`: it was printed.
+        if self.print_stages && !self.stage_times.iter().any(|(n, _)| n == stage) {
+            let _ = writeln!(printed, "{}", Indented(stage));
+        }
+        self.end_stage(Instant::now());
+        self.stage = Some(stage.to_owned());
+        self.step = None;
+        self.activity = None;
+    }
+
     /// Ends the current stage at `now`, and notes how long it took.
     fn end_stage(&mut self, now: Instant) {
-        let name = self.stage.as_deref().unwrap_or(STARTING);
+        let name = self.stage.as_deref().unwrap_or(self.build_in.first_stage());
         let took = now.saturating_duration_since(self.stage_started);
         match self.stage_times.iter_mut().find(|(n, _)| n == name) {
             Some((_, total)) => *total += took,
@@ -134,7 +158,11 @@ impl BuildProgress {
     /// The status line at `now`: the stage, the step count and what Unity is doing, then how
     /// long the stage has run. The end of the line is kept when it is cut to the terminal width.
     fn status_message(&self, now: Instant) -> String {
-        let mut msg = self.stage.as_deref().unwrap_or(STARTING).to_owned();
+        let mut msg = self
+            .stage
+            .as_deref()
+            .unwrap_or(self.build_in.first_stage())
+            .to_owned();
         if let Some((step, logged)) = &self.step {
             // Unity can add steps while it runs without logging a new total.
             if step.done <= step.total {
@@ -254,10 +282,9 @@ pub struct StageTimes(Vec<(String, Duration)>);
 
 impl StageTimes {
     /// The stages that took at least [`SLOW_STAGE`], slowest first, at most three.
-    /// None if Unity reported no stage, as an editor with a window may not: then everything
-    /// would count as starting Unity.
+    /// None if Unity reported no stage: then everything would count as the first stage.
     fn slowest(&self) -> Vec<&(String, Duration)> {
-        if self.0.iter().all(|(name, _)| name == STARTING) {
+        if self.0.len() < 2 {
             return Vec::new();
         }
         let mut slow: Vec<_> = self.0.iter().filter(|(_, d)| *d >= SLOW_STAGE).collect();
@@ -327,6 +354,101 @@ enum LogLine<'a> {
     Variants(u32),
     /// An error, without the builder's prefix.
     Error(&'a str),
+}
+
+/// Where a build runs, which decides what its log shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BuildIn {
+    /// A new Unity process in batch mode, which logs its progress bars (`DisplayProgressbar:`).
+    Batch,
+    /// A new Unity process with a window.
+    NewEditor,
+    /// The editor that has the project open, which starts the build once it reads the command.
+    OpenEditor,
+}
+
+impl From<BuildMode> for BuildIn {
+    /// Where a build in a new Unity process runs.
+    fn from(mode: BuildMode) -> Self {
+        if mode.has_window() {
+            Self::NewEditor
+        } else {
+            Self::Batch
+        }
+    }
+}
+
+impl BuildIn {
+    /// Whether Unity has a window. Unity shows its progress bars there instead of logging them,
+    /// so the stages come from other lines Unity logs (`window_stage`).
+    fn has_window(self) -> bool {
+        self != Self::Batch
+    }
+
+    /// The stage before Unity reports one.
+    fn first_stage(self) -> &'static str {
+        match self {
+            Self::Batch | Self::NewEditor => STARTING,
+            Self::OpenEditor => WAITING_FOR_EDITOR,
+        }
+    }
+}
+
+/// What is shown of Unity's log while it builds: the log as it is with `--verbose`, otherwise
+/// the progress read from it.
+pub enum LogView {
+    /// The log as it is, with the terminal's progress indicator.
+    Echo {
+        _indicator: NativeProgressBar,
+    },
+    Progress(Box<BuildProgress>),
+}
+
+impl LogView {
+    /// Starts showing the log of a build that runs as `build_in` says.
+    pub fn new(verbosity: Verbosity, build_in: BuildIn) -> Self {
+        if verbosity.is_verbose() {
+            Self::Echo {
+                _indicator: NativeProgressBar::with_state(NativeProgressState::Indeterminate),
+            }
+        } else {
+            Self::Progress(Box::new(BuildProgress::new(verbosity.is_quiet(), build_in)))
+        }
+    }
+
+    /// Stops showing the log, and returns the progress that was shown, if any.
+    pub fn finish(self) -> Option<BuildSummary> {
+        match self {
+            Self::Echo { .. } => None,
+            Self::Progress(progress) => Some(progress.finish()),
+        }
+    }
+}
+
+impl LogSink for LogView {
+    fn text(&mut self, text: &str) {
+        match self {
+            Self::Echo { .. } => EchoLog.text(text),
+            Self::Progress(progress) => progress.text(text),
+        }
+    }
+
+    fn idle(&mut self) {
+        if let Self::Progress(progress) = self {
+            progress.idle();
+        }
+    }
+}
+
+/// A stage of a build in Unity with a window, from a line Unity logs as it starts the stage.
+fn window_stage(line: &str) -> Option<&'static str> {
+    if line.starts_with("BuildPlayer: start building target") {
+        Some(BUILDING_PLAYER)
+    } else if line.contains("Requested script compilation because: Switching to platform") {
+        Some(SWITCHING_PLATFORM)
+    } else {
+        None
+    }
 }
 
 fn parse_line(line: &str) -> Option<LogLine<'_>> {
@@ -492,7 +614,7 @@ mod tests {
 
     #[test]
     fn an_error_and_the_builders_copy_are_printed_once() {
-        let mut p = BuildProgress::new(true);
+        let mut p = BuildProgress::new(true, BuildIn::Batch);
         let mut printed = String::new();
         p.line("Assets/A.cs(1,2): error CS0103: oops", &mut printed);
         p.line(
@@ -505,7 +627,7 @@ mod tests {
 
     #[test]
     fn an_empty_error_does_not_hide_later_errors() {
-        let mut p = BuildProgress::new(true);
+        let mut p = BuildProgress::new(true, BuildIn::Batch);
         let mut printed = String::new();
         p.line("[Builder] Error: ", &mut printed);
         p.line("Assets/A.cs(1,2): error CS0103: oops", &mut printed);
@@ -520,7 +642,7 @@ mod tests {
 
     #[test]
     fn a_repeated_stage_keeps_its_time() {
-        let mut p = BuildProgress::new(true);
+        let mut p = BuildProgress::new(true, BuildIn::Batch);
         let mut printed = String::new();
         p.line("DisplayProgressbar: Building Player", &mut printed);
         let started = p.stage_started;
@@ -535,8 +657,36 @@ mod tests {
     }
 
     #[test]
+    fn an_editor_build_takes_its_stages_from_unitys_lines() {
+        let mut p = BuildProgress::new(false, BuildIn::OpenEditor);
+        p.print_stages = true;
+        let mut printed = String::new();
+        assert_eq!(p.status_message(p.stage_started), WAITING_FOR_EDITOR);
+        p.line(
+            "[ScriptCompilation] Requested script compilation because: Switching to platform MacStandaloneSupport:2",
+            &mut printed,
+        );
+        p.line("[ 3/5  0s] CopyFiles a.dll", &mut printed);
+        assert_eq!(p.stage.as_deref(), Some(SWITCHING_PLATFORM));
+        p.line("BuildPlayer: start building target 2", &mut printed);
+        p.line("[ 1/4  0s] CopyFiles a.dll", &mut printed);
+        assert_eq!(p.status_message(p.stage_started), "Building player [1/4]");
+        let stages: Vec<&str> = printed.lines().map(str::trim).collect();
+        assert_eq!(stages, [SWITCHING_PLATFORM, BUILDING_PLAYER]);
+    }
+
+    #[test]
+    fn a_batch_build_ignores_the_editor_stage_lines() {
+        let mut p = BuildProgress::new(true, BuildIn::Batch);
+        let mut printed = String::new();
+        p.line("DisplayProgressbar: Compiling Scripts", &mut printed);
+        p.line("BuildPlayer: start building target 2", &mut printed);
+        assert_eq!(p.stage.as_deref(), Some("Compiling Scripts"));
+    }
+
+    #[test]
     fn the_status_shows_the_shader_pass_and_its_variants() {
-        let mut p = BuildProgress::new(true);
+        let mut p = BuildProgress::new(true, BuildIn::Batch);
         let mut printed = String::new();
         p.line(
             r#"Compiling shader "UI/Default" pass "Default" (vp)"#,
@@ -565,7 +715,7 @@ mod tests {
 
     #[test]
     fn the_status_shows_the_stage_and_the_step() {
-        let mut p = BuildProgress::new(true);
+        let mut p = BuildProgress::new(true, BuildIn::Batch);
         let mut printed = String::new();
         p.line("DisplayProgressbar: Incremental Player Build", &mut printed);
         p.line("[ 1/4  0s] CopyFiles a.dll", &mut printed);
@@ -589,7 +739,7 @@ mod tests {
 
     #[test]
     fn a_count_past_its_total_is_shown_without_it() {
-        let mut p = BuildProgress::new(true);
+        let mut p = BuildProgress::new(true, BuildIn::Batch);
         let mut printed = String::new();
         p.line("DisplayProgressbar: Compiling Scripts", &mut printed);
         p.line(
@@ -633,7 +783,7 @@ mod tests {
 
     #[test]
     fn the_slowest_stages_are_timed_by_name() {
-        let mut p = BuildProgress::new(true);
+        let mut p = BuildProgress::new(true, BuildIn::Batch);
         let start = p.stage_started;
         let at = |secs| start + Duration::from_secs(secs);
         p.end_stage(at(12));

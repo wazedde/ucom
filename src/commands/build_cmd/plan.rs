@@ -5,17 +5,18 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use anyhow::{anyhow, bail};
+use clap::ValueEnum;
 use path_absolutize::Absolutize;
 
 use crate::cli::Verbosity;
-use crate::cli_build::{
-    BuildArguments, BuildMode, BuildOptions, BuildScriptTarget, DEFAULT_BUILD_FUNCTION,
-    InjectAction,
-};
+use crate::cli_build::{BuildArguments, BuildMode, BuildOptions, BuildScriptTarget};
 use crate::cli_platform::Platform;
 use crate::commands::unity_command_builder::UnityCommandBuilder;
 use crate::unity::ProjectPath;
 use crate::utils::path_ext::PlatformConsistentPathExt;
+
+/// The method of the builder script (`UnityBuilder.cs`) that builds in a new Unity process.
+const BUILD_FUNCTION: &str = "Ucom.UnityBuilder.Build";
 
 /// Combined `UnityEditor.BuildOptions` flags.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -51,8 +52,15 @@ pub(super) struct BuildPlan<'a> {
     pub(super) args: &'a BuildArguments,
     pub(super) output_path: PathBuf,
     pub(super) log_path: PathBuf,
+    /// The log file a new Unity process writes to. The build log, except for Unity that keeps
+    /// running (`--mode editor`): that writes the project's editor log, as an editor opened any
+    /// other way does, and ucom copies it to the build log. Otherwise the editor's log for the
+    /// rest of its session would be the build log, which later builds replace.
+    pub(super) unity_log_path: PathBuf,
     pub(super) options: BuildOptionFlags,
     pub(super) verbosity: Verbosity,
+    /// How ucom starts Unity for the build: `--mode`, or `batch`.
+    pub(super) mode: BuildMode,
     script_target: BuildScriptTarget,
 }
 
@@ -64,6 +72,8 @@ impl<'a> BuildPlan<'a> {
         verbosity: Verbosity,
     ) -> anyhow::Result<Self> {
         let options = option_flags(args);
+        let log_path = resolve_log_path(args.log_file.as_deref(), args.target, project)?;
+        let mode = args.mode.unwrap_or(BuildMode::Batch);
         let script_target = args
             .target
             .build_script_target()
@@ -76,11 +86,35 @@ impl<'a> BuildPlan<'a> {
                 args.target,
                 project,
             )?,
-            log_path: resolve_log_path(args.log_file.as_deref(), args.target, project)?,
+            log_path: log_path.clone(),
+            unity_log_path: if mode.keeps_running() {
+                project.join("Logs").join("Editor.log")
+            } else {
+                log_path
+            },
             options,
             verbosity,
+            mode,
             script_target,
         })
+    }
+
+    /// Returns an error if `--mode` asks for something that a build in the open editor cannot
+    /// do: quitting Unity afterwards (`editor-quit`), or batch mode.
+    pub(super) fn ensure_open_editor_allows_mode(&self) -> anyhow::Result<()> {
+        match self.args.mode {
+            None | Some(BuildMode::Editor) => Ok(()),
+            Some(mode) => {
+                let name = mode
+                    .to_possible_value()
+                    .map(|v| v.get_name().to_owned())
+                    .unwrap_or_default();
+                bail!(
+                    "The project is open in the Unity editor, so it cannot be built with --mode \
+                     {name}. Close the editor, or leave out --mode to build in the open editor."
+                )
+            }
+        }
     }
 
     /// Returns the build target as the name of `UnityEditor.BuildTarget`.
@@ -88,33 +122,27 @@ impl<'a> BuildPlan<'a> {
         self.script_target
     }
 
-    /// Returns the C# build function, if one other than the default was given.
-    fn build_function(&self) -> Option<&str> {
-        self.args
-            .build_function
-            .as_deref()
-            .filter(|&f| f != DEFAULT_BUILD_FUNCTION)
-    }
-
-    /// Returns true if a build in a new Unity process uses ucom's build script: the script is
-    /// injected, or the default build function is called. Editor builds always use it.
-    pub(super) fn batch_uses_builder(&self) -> bool {
-        self.args.inject != InjectAction::Off || self.build_function().is_none()
-    }
-
     /// Returns the additional arguments for the Unity process.
-    fn unity_args(&self) -> &[String] {
+    pub(super) fn unity_args(&self) -> &[String] {
         self.args.args.as_deref().unwrap_or_default()
     }
 
-    /// Returns the command that builds the project in a new Unity process.
-    pub(super) fn batch_command(&self, project: &ProjectPath, editor_exe: &Path) -> Command {
+    /// Returns the command that builds the project in a new Unity process. The builder script
+    /// writes the build's result to `result_file`.
+    pub(super) fn batch_command(
+        &self,
+        project: &ProjectPath,
+        editor_exe: &Path,
+        result_file: &Path,
+    ) -> Command {
         let mut builder = UnityCommandBuilder::new(editor_exe.to_path_buf())
             .with_project_path(project.to_path_buf())
             .with_build_target(self.args.target)
-            .with_log_file(&self.log_path)
+            .with_log_file(&self.unity_log_path)
             .add_arg("-executeMethod")
-            .add_arg(self.build_function().unwrap_or(DEFAULT_BUILD_FUNCTION))
+            .add_arg(BUILD_FUNCTION)
+            .add_arg("--ucom-result-file")
+            .add_arg(result_file)
             .add_arg("--ucom-build-output")
             .add_arg(&self.output_path)
             .add_arg("--ucom-build-target")
@@ -132,26 +160,13 @@ impl<'a> BuildPlan<'a> {
                 .add_arg(pre_build_args);
         }
 
-        builder = match self.args.mode {
-            BuildMode::BatchNoGraphics => builder.batch_mode(true).no_graphics(true).quit(true),
-            BuildMode::Batch => builder.batch_mode(true).quit(true),
-            BuildMode::EditorQuit => builder.quit(true),
-            BuildMode::Editor => builder,
-        };
+        let mode = self.mode;
+        builder = builder
+            .batch_mode(!mode.has_window())
+            .no_graphics(mode == BuildMode::BatchNoGraphics)
+            .quit(!mode.keeps_running());
 
         builder.add_args(self.unity_args()).build()
-    }
-
-    /// Returns the flags that change the build but cannot be sent to a running editor.
-    pub(super) fn unsupported_in_editor(&self) -> Vec<&'static str> {
-        let mut unsupported = Vec::new();
-        if self.build_function().is_some() {
-            unsupported.push("--method");
-        }
-        if !self.unity_args().is_empty() {
-            unsupported.push("additional Unity arguments");
-        }
-        unsupported
     }
 }
 
@@ -267,30 +282,6 @@ mod tests {
     }
 
     #[test]
-    fn batch_uses_builder_unless_not_injected_and_another_function() {
-        let p = TestProject::new("plan-uses-builder");
-        let uses = |args: &[&str]| p.plan(args).unwrap().batch_uses_builder();
-
-        assert!(uses(&["macos"]));
-        assert!(uses(&["macos", "--method", "My.Builder.Build"]));
-        assert!(uses(&["macos", "--inject", "off"]));
-        assert!(uses(&[
-            "macos",
-            "--inject",
-            "off",
-            "--method",
-            DEFAULT_BUILD_FUNCTION
-        ]));
-        assert!(!uses(&[
-            "macos",
-            "--inject",
-            "off",
-            "--method",
-            "My.Builder.Build"
-        ]));
-    }
-
-    #[test]
     fn default_paths_are_in_the_project() {
         let p = TestProject::new("plan-default-paths");
         let plan = p.plan(&["macos"]).unwrap();
@@ -382,7 +373,6 @@ mod tests {
         let p = TestProject::new("plan-clean-cache");
         let plan = p.plan(&["macos", "--clean-cache"]).unwrap();
         assert_eq!(plan.options.bits(), 0x80);
-        assert!(plan.unsupported_in_editor().is_empty());
     }
 
     #[test]
@@ -471,7 +461,7 @@ mod tests {
         let p = TestProject::new("plan-batch-default");
         let plan = p.plan(&["macos"]).unwrap();
 
-        let command = plan.batch_command(&p.project, Path::new("Unity"));
+        let command = plan.batch_command(&p.project, Path::new("Unity"), Path::new("result.json"));
 
         assert_eq!(command.get_program(), "Unity");
         assert_eq!(
@@ -487,6 +477,8 @@ mod tests {
                 "-quit",
                 "-executeMethod",
                 "Ucom.UnityBuilder.Build",
+                "--ucom-result-file",
+                "result.json",
                 "--ucom-build-output",
                 &path_arg(&plan.output_path),
                 "--ucom-build-target",
@@ -504,8 +496,6 @@ mod tests {
                 "-d",
                 "--pre-build-args",
                 "v1.2",
-                "--method",
-                "My.Builder.Build",
                 "--mode",
                 "batch-nogfx",
                 "--",
@@ -513,7 +503,7 @@ mod tests {
             ])
             .unwrap();
 
-        let command = plan.batch_command(&p.project, Path::new("Unity"));
+        let command = plan.batch_command(&p.project, Path::new("Unity"), Path::new("result.json"));
 
         assert_eq!(
             command_args(&command),
@@ -528,7 +518,9 @@ mod tests {
                 "-nographics",
                 "-quit",
                 "-executeMethod",
-                "My.Builder.Build",
+                "Ucom.UnityBuilder.Build",
+                "--ucom-result-file",
+                "result.json",
                 "--ucom-build-output",
                 &path_arg(&plan.output_path),
                 "--ucom-build-target",
@@ -547,48 +539,52 @@ mod tests {
         let p = TestProject::new("plan-editor-mode");
         let plan = p.plan(&["macos", "--mode", "editor"]).unwrap();
 
-        let args = command_args(&plan.batch_command(&p.project, Path::new("Unity")));
+        let args = command_args(&plan.batch_command(
+            &p.project,
+            Path::new("Unity"),
+            Path::new("result.json"),
+        ));
 
         assert!(!args.iter().any(|a| a == "-batchmode" || a == "-quit"));
+        // The editor stays open, so it writes its own log, not the build log.
+        let editor_log = p.project.join("Logs").join("Editor.log");
+        assert_eq!(plan.unity_log_path, editor_log);
+        assert!(args.contains(&path_arg(&editor_log)));
+
+        let plan = p.plan(&["macos", "--mode", "editor-quit"]).unwrap();
+        assert_eq!(plan.unity_log_path, plan.log_path);
+        let args =
+            command_args(&plan.batch_command(&p.project, Path::new("Unity"), Path::new("r")));
+        assert!(args.iter().any(|a| a == "-quit"));
+        assert!(!args.iter().any(|a| a == "-batchmode"));
     }
 
     #[test]
-    fn default_build_has_no_flags_unsupported_in_the_editor() {
-        let p = TestProject::new("plan-editor-supported");
-
-        assert!(
-            p.plan(&["macos"])
+    fn the_open_editor_accepts_only_no_mode_or_editor() {
+        let p = TestProject::new("plan-open-editor-mode");
+        let allows = |args: &[&str]| {
+            p.plan(args)
                 .unwrap()
-                .unsupported_in_editor()
-                .is_empty()
-        );
-        // Passing the default build function explicitly counts as not set.
-        let plan = p
-            .plan(&["macos", "--method", DEFAULT_BUILD_FUNCTION])
-            .unwrap();
-        assert!(plan.unsupported_in_editor().is_empty());
-        assert_eq!(plan.build_function(), None);
+                .ensure_open_editor_allows_mode()
+                .is_ok()
+        };
+
+        assert!(allows(&["macos"]));
+        assert!(allows(&["macos", "--mode", "editor"]));
+        assert!(!allows(&["macos", "--mode", "batch"]));
+        assert!(!allows(&["macos", "--mode", "batch-nogfx"]));
+        let error = p
+            .plan(&["macos", "--mode", "editor-quit"])
+            .unwrap()
+            .ensure_open_editor_allows_mode()
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("--mode editor-quit"), "{error}");
     }
 
     #[test]
-    fn flags_unsupported_in_the_editor_are_listed() {
-        let p = TestProject::new("plan-editor-unsupported");
-        let plan = p
-            .plan(&[
-                "macos",
-                "--method",
-                "My.Builder.Build",
-                "--pre-build-args",
-                "x",
-                "--",
-                "-extra",
-            ])
-            .unwrap();
-
-        // `--pre-build-args` is sent to the editor.
-        assert_eq!(
-            plan.unsupported_in_editor(),
-            ["--method", "additional Unity arguments"]
-        );
+    fn no_mode_is_batch() {
+        let p = TestProject::new("plan-default-mode");
+        assert_eq!(p.plan(&["macos"]).unwrap().mode, BuildMode::Batch);
     }
 }

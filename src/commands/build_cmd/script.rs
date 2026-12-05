@@ -37,7 +37,7 @@ impl Drop for InjectedScript {
     }
 }
 
-/// Injects the build script into the project, unless it is already there or `inject` is `Off`.
+/// Injects the build script into the project, unless it is already there.
 ///
 /// For `Auto`, returns a guard that removes the script again when dropped. `Persistent` leaves
 /// the script in the project.
@@ -82,9 +82,6 @@ pub(super) fn inject_build_script(
             )?;
             Ok(None)
         }
-
-        // No need to do anything.
-        InjectAction::Off => Ok(None),
     }
 }
 

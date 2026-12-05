@@ -1,7 +1,7 @@
 use std::error::Error;
 use std::fmt::{Display, Formatter};
-use std::io::Read;
-use std::path::Path;
+use std::io::{Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -130,7 +130,7 @@ pub trait LogSink {
 }
 
 /// Prints the log to stdout.
-struct EchoLog;
+pub struct EchoLog;
 
 impl LogSink for EchoLog {
     fn text(&mut self, text: &str) {
@@ -147,31 +147,111 @@ pub fn wait_with_log_output(cmd: Command, log_file: &Path) -> Result<(), Command
 /// Spawns command and passes Unity's log to `sink` while it runs. Blocks until the command has
 /// finished or the user cancels; a cancelled command is stopped as [`OnCancel::Kill`] describes.
 pub fn wait_with_log(
-    mut cmd: Command,
+    cmd: Command,
     log_file: &Path,
     sink: &mut (impl LogSink + Send),
 ) -> Result<(), CommandError> {
-    let _cancellable = CancellableWait::start();
-    ensure_not_cancelled()?;
-    // Unity writes its log to `log_file`. Stderr is kept for the error message, and read on a
-    // thread so that a full pipe never blocks Unity.
-    let mut child = cmd.stdout(Stdio::null()).stderr(Stdio::piped()).spawn()?;
-    let stderr_reader = child.stderr.take().map(|mut pipe| {
-        thread::spawn(move || {
-            let mut bytes = Vec::new();
-            let _ = pipe.read_to_end(&mut bytes);
-            String::from_utf8_lossy(&bytes).into_owned()
-        })
-    });
+    let process = UnityProcess::spawn(cmd, false)?;
+    follow_log_while(from_start(log_file), sink, || process.wait(OnCancel::Kill))
+}
 
+/// A Unity process that writes its log to a file. Its output is discarded, except stderr, which
+/// is kept for the error message. While it lives, Ctrl+C is cooperative (a [`CancellableWait`]).
+pub struct UnityProcess {
+    child: Child,
+    stderr_reader: Option<thread::JoinHandle<String>>,
+    _cancellable: CancellableWait,
+}
+
+impl UnityProcess {
+    /// Starts `cmd`, unless the user has already cancelled.
+    ///
+    /// A Unity that `outlives_ucom` (an editor left open) gets nothing from ucom that ends with
+    /// it: no stderr pipe, whose writes would fail once ucom has exited, and on Unix a process
+    /// group of its own, so that a Ctrl+C for ucom does not reach it.
+    pub fn spawn(mut cmd: Command, outlives_ucom: bool) -> Result<Self, CommandError> {
+        let cancellable = CancellableWait::start();
+        ensure_not_cancelled()?;
+        cmd.stdout(Stdio::null());
+        if outlives_ucom {
+            cmd.stderr(Stdio::null());
+            #[cfg(unix)]
+            std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
+        } else {
+            // Read on a thread, so that a full pipe never blocks Unity.
+            cmd.stderr(Stdio::piped());
+        }
+        let mut child = cmd.spawn()?;
+        let stderr_reader = child.stderr.take().map(|mut pipe| {
+            thread::spawn(move || {
+                let mut bytes = Vec::new();
+                let _ = pipe.read_to_end(&mut bytes);
+                String::from_utf8_lossy(&bytes).into_owned()
+            })
+        });
+        Ok(Self {
+            child,
+            stderr_reader,
+            _cancellable: cancellable,
+        })
+    }
+
+    /// Whether the process is still running.
+    pub fn is_running(&mut self) -> bool {
+        matches!(self.child.try_wait(), Ok(None))
+    }
+
+    /// Waits until the process exits or the user cancels; `on_cancel` decides what happens to
+    /// the process then. An exit code other than 0 is an error.
+    pub fn wait(mut self, on_cancel: OnCancel) -> Result<(), CommandError> {
+        let status = wait_for_child(&mut self.child, on_cancel, KILL_GRACE_PERIOD, cancel::state)?;
+        // Processes started by Unity can keep the stderr pipe open after Unity exits, so this
+        // wait can be cancelled too.
+        let stderr = match self.stderr_reader.take() {
+            Some(reader) => {
+                while !reader.is_finished() {
+                    ensure_not_cancelled()?;
+                    thread::sleep(POLL_INTERVAL);
+                }
+                reader.join().unwrap_or_default()
+            }
+            None => String::new(),
+        };
+        check_exit_status(status, stderr)
+    }
+}
+
+/// Where a log is read from: the file and the byte to start at, or `None` while that is not
+/// known yet.
+pub type LogLocation = Option<(PathBuf, u64)>;
+
+/// Locates `log_file` from its start.
+pub fn from_start(log_file: &Path) -> impl FnMut() -> LogLocation + Send + use<> {
+    let log_file = log_file.to_path_buf();
+    move || Some((log_file.clone(), 0))
+}
+
+/// Runs `wait`, and meanwhile passes the text Unity adds to its log to `sink`: the log that
+/// `locate` returns once it knows it, from the byte it gives. Until then, `sink` only idles.
+/// Once `wait` returns, the rest of the log is read and passed on too.
+///
+/// The log is only shown, so what `wait` returns is the outcome. A failure to read the log is a
+/// warning, if `wait` succeeded; otherwise its error says what went wrong.
+pub fn follow_log_while<T, E>(
+    locate: impl FnMut() -> LogLocation + Send,
+    sink: &mut (impl LogSink + Send),
+    wait: impl FnOnce() -> Result<T, E>,
+) -> Result<T, E> {
+    // Ctrl+C stays cooperative until the rest of the log has been read, also after `wait` has
+    // returned (and with it, for example, the guard of a Unity process).
+    let _cancellable = CancellableWait::start();
     let stop_monitoring = AtomicBool::new(false);
 
-    let (status, monitored) = thread::scope(|scope| {
-        let log_monitor = scope.spawn(|| {
-            monitor_log_file(log_file, Duration::from_millis(100), &stop_monitoring, sink)
-        });
+    let (outcome, monitored) = thread::scope(|scope| {
+        let log_monitor = scope
+            .spawn(|| monitor_log_file(locate, Duration::from_millis(100), &stop_monitoring, sink));
 
-        let status = wait_for_child(&mut child, OnCancel::Kill, KILL_GRACE_PERIOD, cancel::state);
+        let outcome = wait();
         stop_monitoring.store(true, Ordering::Release);
 
         // Wait for the log monitor thread to finish.
@@ -184,27 +264,13 @@ pub fn wait_with_log(
                 "Log reader thread panicked: {e:?}"
             ))),
         };
-        (status, monitored)
+        (outcome, monitored)
     });
 
-    let status = status?;
-    // The log is only shown; Unity's exit status decides the outcome.
-    if let Err(e) = monitored {
+    if let (Ok(_), Err(e)) = (&outcome, monitored) {
         warn_non_fatal!("Stopped reading the Unity log: {e}");
     }
-    // Processes started by Unity can keep the stderr pipe open after Unity exits, so this wait
-    // can be cancelled too.
-    let stderr = match stderr_reader {
-        Some(reader) => {
-            while !reader.is_finished() {
-                ensure_not_cancelled()?;
-                thread::sleep(POLL_INTERVAL);
-            }
-            reader.join().unwrap_or_default()
-        }
-        None => String::new(),
-    };
-    check_exit_status(status, stderr)
+    outcome
 }
 
 /// Spawns command and immediately returns without any output.
@@ -312,13 +378,28 @@ fn stop_child(
     Ok(())
 }
 
-/// Reads the log file until `stop_logging` is set, and passes its text to `sink`.
+/// Reads the log that `locate` returns until `stop_logging` is set, and passes its text to
+/// `sink`.
 fn monitor_log_file(
-    log_file: &Path,
+    mut locate: impl FnMut() -> LogLocation,
     update_interval: Duration,
     stop_logging: &AtomicBool,
     sink: &mut impl LogSink,
 ) -> io::Result<()> {
+    // Wait until it is known where the log is.
+    let (log_file, start) = loop {
+        let unity_done = stop_logging.load(Ordering::Acquire);
+        if let Some(location) = locate() {
+            break location;
+        }
+        if unity_done {
+            return Ok(());
+        }
+        sink.idle();
+        thread::sleep(update_interval);
+    };
+    let log_file = log_file.as_path();
+
     // Wait until the file exists. Whether Unity has exited is read before looking for the file,
     // so a file Unity created just before exiting is still read.
     loop {
@@ -334,7 +415,15 @@ fn monitor_log_file(
         thread::sleep(update_interval);
     }
 
-    let file = fs::File::open(log_file)?;
+    let mut file = fs::File::open(log_file)?;
+    // A log that has become shorter than `start` was replaced or truncated: read it from the
+    // beginning, as the builder script does when it copies the log.
+    let start = if file.metadata()?.len() < start {
+        0
+    } else {
+        start
+    };
+    file.seek(SeekFrom::Start(start))?;
     let mut reader = io::BufReader::new(file);
     // The buffer can get quite large, pre-allocate a reasonable amount of memory.
     let mut buffer = Vec::with_capacity(128 * 1024);
@@ -410,6 +499,41 @@ mod tests {
         let mut buffer = b"caf\xE9".to_vec();
         assert_eq!(take_log_text(&mut buffer, false), "");
         assert_eq!(take_log_text(&mut buffer, true), "caf\u{FFFD}");
+    }
+
+    /// Collects the text it gets.
+    struct Collect(String);
+
+    impl LogSink for Collect {
+        fn text(&mut self, text: &str) {
+            self.0.push_str(text);
+        }
+    }
+
+    #[test]
+    fn a_log_shorter_than_its_start_is_read_from_the_beginning() {
+        let dir = crate::utils::test_util::TempDir::new("log-shorter");
+        let log = dir.path().join("Editor.log");
+        fs::write(&log, "new session\n").unwrap();
+
+        let mut sink = Collect(String::new());
+        let location = Some((log.clone(), 1000));
+        follow_log_while(move || location.clone(), &mut sink, || Ok::<_, ()>(())).unwrap();
+
+        assert_eq!(sink.0, "new session\n");
+    }
+
+    #[test]
+    fn a_log_is_read_from_its_start() {
+        let dir = crate::utils::test_util::TempDir::new("log-start");
+        let log = dir.path().join("Editor.log");
+        fs::write(&log, "before\nduring\n").unwrap();
+
+        let mut sink = Collect(String::new());
+        let location = Some((log.clone(), "before\n".len() as u64));
+        follow_log_while(move || location.clone(), &mut sink, || Ok::<_, ()>(())).unwrap();
+
+        assert_eq!(sink.0, "during\n");
     }
 
     #[test]

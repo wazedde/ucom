@@ -2,34 +2,43 @@ mod build_log;
 mod editor;
 mod plan;
 mod progress;
+mod result;
 mod script;
 
 use std::fmt::Display;
 use std::fs;
 use std::path::Path;
+use std::process::Command;
 use std::time::Instant;
 
+use anyhow::{Context, anyhow};
+use uuid::Uuid;
+
 use crate::cli::Verbosity;
-use crate::cli_build::BuildArguments;
-use crate::commands::builder_script::{ensure_builder_supports, warn_if_builder_outdated};
+use crate::cli_build::{BuildArguments, BuildMode, InjectAction};
+use crate::commands::builder_script::{
+    ensure_builder_current, ensure_builder_installed, ensure_builder_supports,
+};
 use crate::commands::project_setup::ProjectSetup;
 use crate::commands::release_issue::report_version_issues;
 use crate::commands::unity_command_builder::print_command_if_verbose;
 use crate::style_definitions::Tone;
+use crate::unity::editor_process::comparable_path;
 use crate::unity::find_unity_editor_process;
-use crate::utils::native_progress::{NativeProgressBar, NativeProgressState};
+use crate::utils::cancel;
 use crate::utils::path_ext::PlatformConsistentPathExt;
 use crate::utils::spawn_cmd::{
-    CommandError, build_command_line, wait_with_log, wait_with_log_output,
+    CommandError, OnCancel, UnityProcess, build_command_line, follow_log_while, from_start,
 };
-use crate::utils::status_line::{StatusLine, print_status};
+use crate::utils::status_line::print_status;
 use crate::utils::warn_non_fatal;
 
 use crate::utils::remove_old_log_file;
-use build_log::{log_errors, print_build_report};
+use build_log::log_errors;
 use editor::build_via_editor;
 use plan::BuildPlan;
-use progress::BuildProgress;
+use progress::LogView;
+use result::{BuildResult, PollIntervals, Waited, report_build_result, wait_for_result};
 use script::inject_build_script;
 
 /// Runs the build command.
@@ -39,16 +48,17 @@ pub fn build_project(arguments: &BuildArguments, verbosity: Verbosity) -> anyhow
     let plan = BuildPlan::new(arguments, &setup.project, verbosity)?;
 
     let editor_pid = find_unity_editor_process(&setup.project);
+    if editor_pid.is_some() {
+        plan.ensure_open_editor_allows_mode()?;
+    }
 
-    // A dry run still shows what would be run.
-    if editor_pid.is_some() || plan.batch_uses_builder() {
-        match ensure_builder_supports(setup.unity_version) {
-            Err(e) if plan.args.dry_run => {
-                warn_non_fatal!("{e}");
-            }
-            result => result?,
-        }
-        warn_if_builder_outdated(&setup.project);
+    // Every build runs the builder script. A dry run still shows what would be run.
+    let builder_usable = ensure_builder_supports(setup.unity_version)
+        .and_then(|()| ensure_builder_current(&setup.project))
+        .and_then(|()| ensure_builder_installed_if_needed(&plan, &setup, editor_pid.is_some()));
+    match builder_usable {
+        Err(e) if plan.args.dry_run => warn_non_fatal!("{e:#}"),
+        result => result?,
     }
 
     // If the project is open in the Unity editor, build there via IPC.
@@ -56,9 +66,11 @@ pub fn build_project(arguments: &BuildArguments, verbosity: Verbosity) -> anyhow
         return build_via_editor(&plan, &setup, editor_pid, start_time);
     }
 
-    // Otherwise, build in a new Unity process.
+    // Otherwise, build in a new Unity process. The builder script writes the build's result to a
+    // file outside the project: Unity removes the project's Temp folder when it quits.
     let editor_path = setup.editor_executable()?;
-    let build_command = plan.batch_command(&setup.project, &editor_path);
+    let result_file = std::env::temp_dir().join(format!("ucom-build-{}.json", Uuid::new_v4()));
+    let build_command = plan.batch_command(&setup.project, &editor_path, &result_file);
 
     if plan.args.dry_run {
         println!("{}", build_command_line(&build_command));
@@ -71,39 +83,157 @@ pub fn build_project(arguments: &BuildArguments, verbosity: Verbosity) -> anyhow
     let injected_script = inject_build_script(&setup.project, plan.args.inject, verbosity)?;
 
     remove_old_log_file(&plan.log_path)?;
-
-    // With --verbose, Unity's log as it is; otherwise the progress read from it.
-    let (build_result, summary) = if verbosity.is_verbose() {
-        let _indicator = NativeProgressBar::with_state(NativeProgressState::Indeterminate);
-        (wait_with_log_output(build_command, &plan.log_path), None)
-    } else {
-        let mut progress = BuildProgress::new(verbosity.is_quiet());
-        let result = wait_with_log(build_command, &plan.log_path, &mut progress);
-        (result, Some(progress.finish()))
-    };
-
-    drop(injected_script);
-
-    if let Err(e @ CommandError::Cancelled) = build_result {
-        return Err(e.into());
+    let copies_log = plan.unity_log_path != plan.log_path;
+    if copies_log {
+        start_new_editor_log(&plan.unity_log_path)?;
     }
 
-    finish_build(&plan, &setup, start_time, build_result.is_ok(), |status| {
-        print_build_report(&plan.log_path, status);
-        if let Some(summary) = &summary {
-            summary.stage_times.print_slowest(status);
-        }
-    });
-    build_result.map_err(|e| match e {
-        // Unity ran and failed; its log says why, unless it failed before logging an error.
-        // Then its exit code and stderr are all there is. Errors printed while Unity built are
-        // only counted.
-        CommandError::Failed { .. } => {
+    // With --verbose, Unity's log as it is; otherwise the progress read from it.
+    let mut view = LogView::new(verbosity, plan.mode.into());
+    let ran = run_build(
+        build_command,
+        plan.mode,
+        &plan.unity_log_path,
+        &result_file,
+        &mut view,
+    );
+    let summary = view.finish();
+    let _ = fs::remove_file(&result_file);
+    drop(injected_script);
+
+    // Unity that keeps running writes its own log; the build log is a copy of it up to now. A
+    // --log-file that names that log in another spelling is the same file, which a copy would
+    // empty.
+    if copies_log
+        && plan.unity_log_path.exists()
+        && comparable_path(&plan.unity_log_path) != comparable_path(&plan.log_path)
+        && let Err(e) = fs::copy(&plan.unity_log_path, &plan.log_path)
+    {
+        warn_non_fatal!(
+            "The build log was not written to {}: {e}",
+            plan.log_path.normalized_display()
+        );
+    }
+
+    let log_file = plan.log_path.exists().then_some(plan.log_path.as_path());
+    match ran? {
+        Ran::Result(result) => report_build_result(
+            &result,
+            &plan,
+            &setup,
+            start_time,
+            log_file,
+            summary.as_ref(),
+        ),
+        Ran::NoResult(exit) => {
+            finish_build(&plan, &setup, start_time, false, |_| {});
+            // Unity stopped before the builder script ended, for example because the project's
+            // scripts do not compile. Its log says why, unless it failed before logging an
+            // error; then its exit code and stderr are all there is. Errors printed while Unity
+            // ran are only counted.
             let shown = summary.as_ref().map_or(&[][..], |s| &s.errors);
-            log_errors(&plan.log_path, shown).unwrap_or_else(|| e.into())
+            Err(
+                log_errors(&plan.log_path, shown).unwrap_or_else(|| match exit {
+                    Err(e) => e.into(),
+                    Ok(()) => anyhow!("Unity exited without a build result"),
+                }),
+            )
         }
-        // Unity could not be started or waited for, so its log has nothing to say.
-        _ => e.into(),
+    }
+}
+
+/// Returns an error if the build needs the builder script installed in the project and it is
+/// not: a build in the open editor, and `--mode editor` without `--inject persistent`, which
+/// leaves an editor open for later builds.
+fn ensure_builder_installed_if_needed(
+    plan: &BuildPlan,
+    setup: &ProjectSetup,
+    editor_is_open: bool,
+) -> anyhow::Result<()> {
+    if editor_is_open {
+        ensure_builder_installed(
+            &setup.project,
+            "Building in the open Unity editor",
+            "Or close the editor to build in a new Unity process.",
+        )
+    } else if plan.mode.keeps_running() && plan.args.inject != InjectAction::Persistent {
+        ensure_builder_installed(
+            &setup.project,
+            "--mode editor leaves the Unity editor open for later builds, which",
+            "Or add --inject persistent.",
+        )
+    } else {
+        Ok(())
+    }
+}
+
+/// Moves the editor log of an earlier session aside (`Editor-prev.log`), as Unity does when it
+/// starts, so that only the lines of this session are read.
+fn start_new_editor_log(path: &Path) -> anyhow::Result<()> {
+    if !path.exists() {
+        return Ok(());
+    }
+    let previous = path.with_file_name("Editor-prev.log");
+    fs::rename(path, &previous).with_context(|| {
+        format!(
+            "Failed to move the old editor log aside: {}",
+            path.normalized_display()
+        )
+    })
+}
+
+/// How a build in a new Unity process ended.
+enum Ran {
+    /// The builder script reported the build's result.
+    Result(Box<BuildResult>),
+    /// Unity exited without a result; how it exited.
+    NoResult(Result<(), CommandError>),
+}
+
+/// Starts Unity with `cmd`, and waits until the builder script has written the build's result to
+/// `result_file`, passing Unity's log to `view` meanwhile.
+///
+/// Unity is then waited for until it has quit, unless `mode` keeps it running: ucom then stops
+/// waiting once it has the result, and Ctrl+C leaves Unity running.
+fn run_build(
+    cmd: Command,
+    mode: BuildMode,
+    log_file: &Path,
+    result_file: &Path,
+    view: &mut LogView,
+) -> anyhow::Result<Ran> {
+    let mut process = UnityProcess::spawn(cmd, mode.keeps_running())?;
+    let on_cancel = if mode.keeps_running() {
+        OnCancel::Detach
+    } else {
+        OnCancel::Kill
+    };
+
+    follow_log_while(from_start(log_file), view, move || {
+        let waited = wait_for_result(
+            result_file,
+            PollIntervals::STARTED,
+            cancel::is_cancelled,
+            || process.is_running(),
+        );
+        // Unity is waited for until it has quit (it quits right after writing the result), except
+        // an editor that stays open and has given its result, or whose result cannot be read.
+        let exit =
+            if mode.keeps_running() && !matches!(waited, Ok(Waited::Cancelled | Waited::Stopped)) {
+                Ok(())
+            } else {
+                process.wait(on_cancel)
+            };
+        // Unity also gets the terminal's Ctrl+C, and can exit before ucom sees it: that is still
+        // a cancellation, not a failed build.
+        if let Err(e @ CommandError::Cancelled) = exit {
+            return Err(e.into());
+        }
+        match waited? {
+            Waited::Result(result) => Ok(Ran::Result(result)),
+            Waited::Cancelled => Err(CommandError::Cancelled.into()),
+            Waited::Stopped => Ok(Ran::NoResult(exit)),
+        }
     })
 }
 
@@ -158,17 +288,6 @@ fn announce_build(label: &str, plan: &BuildPlan, setup: &ProjectSetup) {
             build_description(setup, plan.args.target),
         );
     }
-}
-
-/// Announces the start of a build: a status line in quiet mode, otherwise a printed message.
-/// The status line is cleared when the returned value is dropped.
-fn start_build_status(label: &'static str, plan: &BuildPlan, setup: &ProjectSetup) -> StatusLine {
-    announce_build(label, plan, setup);
-    StatusLine::new_if(
-        plan.verbosity.is_quiet(),
-        label,
-        build_description(setup, plan.args.target),
-    )
 }
 
 /// Name endings of the folders Unity writes next to a player that must not be shipped.

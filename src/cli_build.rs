@@ -7,9 +7,6 @@ use crate::cli_platform::Platform;
 use serde::Serialize;
 use strum::AsRefStr;
 
-/// The build method provided by the ucom build script (`UnityBuilder.cs`).
-pub const DEFAULT_BUILD_FUNCTION: &str = "Ucom.UnityBuilder.Build";
-
 #[derive(Args, Debug)]
 pub struct BuildArguments {
     /// Target platform to build the project for (e.g., win64, android, webgl).
@@ -110,25 +107,22 @@ pub struct BuildArguments {
     #[arg(long)]
     pub clean: bool,
 
-    /// Control how the required build script (UnityBuilder.cs) is handled.
+    /// Control how the build script ('UnityBuilder.cs') is added when the project does not have it.
     ///
     /// Does not apply when the project is open in the Unity editor; building via the editor
     /// requires the persistent build script.
     #[arg(long, value_name = "METHOD", default_value = "auto")]
     pub inject: InjectAction,
 
-    /// Specify the execution mode for the Unity build process.
+    /// How ucom starts Unity for the build [default: batch].
     ///
-    /// Does not apply when the project is open in the Unity editor; the build then runs in that editor.
-    #[arg(long, value_name = "MODE", default_value = "batch")]
-    pub mode: BuildMode,
-
-    /// The static C# function to execute for building (e.g., 'MyNamespace.MyBuilder.Build').
+    /// When the project is open in the Unity editor, the build runs in that editor, without --mode
+    /// or with 'editor'. Other modes cannot be honoured then, so ucom refuses them.
     ///
-    /// Defaults to 'Ucom.UnityBuilder.Build', the function provided by the injected ucom build
-    /// script. Not supported when the project is open in the Unity editor.
-    #[arg(long = "method", value_name = "FUNCTION")]
-    pub build_function: Option<String>,
+    /// With a window ('editor', 'editor-quit'), Unity does not build a project whose scripts do
+    /// not compile: it opens in Safe Mode, and ucom waits until the editor is closed.
+    #[arg(long, value_name = "MODE")]
+    pub mode: Option<BuildMode>,
 
     /// Redirect Unity's build log output to a specific file path.
     ///
@@ -161,8 +155,6 @@ pub enum InjectAction {
     Auto,
     /// Inject the build script if missing, leave it in the project permanently.
     Persistent,
-    /// Do not inject; fail if the specified build function doesn't exist.
-    Off,
 }
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, ValueEnum)]
@@ -182,6 +174,20 @@ pub enum BuildMode {
     /// Open the Unity Editor normally, perform the build, and keep the editor open.
     #[value(name = "editor")]
     Editor,
+}
+
+impl BuildMode {
+    /// Whether Unity runs with its window. Unity with a window shows its progress bars there
+    /// instead of logging them.
+    pub const fn has_window(self) -> bool {
+        matches!(self, Self::EditorQuit | Self::Editor)
+    }
+
+    /// Whether Unity keeps running after the build: ucom then stops waiting once it has the
+    /// build's result, and leaves Unity running when cancelled.
+    pub const fn keeps_running(self) -> bool {
+        matches!(self, Self::Editor)
+    }
 }
 
 /// Internal enum representing UnityEditor.BuildTarget, used by the build script.

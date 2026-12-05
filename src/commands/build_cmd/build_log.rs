@@ -7,26 +7,7 @@ use std::path::Path;
 use anyhow::anyhow;
 use itertools::Itertools;
 
-use crate::style_definitions::Tone;
 use crate::utils::path_ext::PlatformConsistentPathExt;
-use crate::utils::status_line::print_status;
-
-pub(super) fn print_build_report(log_path: &Path, tone: Tone) {
-    if let Ok(file) = File::open(log_path) {
-        // Iterate over lines from the build report in the log file.
-        log_lines(file)
-            .skip_while(|l| !l.starts_with("[Builder] Build Report")) // Find marker.
-            .skip(1) // Skip the marker.
-            .take_while(|l| !l.is_empty()) // Read until empty line.
-            .for_each(|l| {
-                if let Some((key, value)) = l.split_once(':') {
-                    print_status(tone, key.trim(), value.trim());
-                } else {
-                    println!("{l}");
-                }
-            });
-    }
-}
 
 /// Returns the lines of a log file.
 ///

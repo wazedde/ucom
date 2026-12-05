@@ -16,38 +16,10 @@ use sysinfo::{ProcessRefreshKind, ProcessStatus, ProcessesToUpdate, System, Upda
 /// batch-mode processes (for example a running `ucom build` or `ucom test`, or the editor's
 /// asset import workers) are ignored, since they cannot handle editor commands.
 pub fn find_unity_editor_process(project: &ProjectPath) -> Option<Pid> {
-    // First list processes with their names only, which is cheap, then read command lines
-    // and working directories just for the processes running the Unity editor executable.
-    // If process information is unavailable, act as if no editor is open.
-    let mut system = System::new().ok()?;
-    system.refresh_processes_specifics(
-        ProcessesToUpdate::All,
-        true,
-        ProcessRefreshKind::nothing().without_tasks(),
-    );
-
-    let candidates: Vec<Pid> = system
-        .processes()
-        .iter()
-        .filter(|(_, process)| is_editor_executable(process.name()))
-        .map(|(&pid, _)| pid)
-        .collect();
-
-    if candidates.is_empty() {
-        return None;
-    }
-
-    system.refresh_processes_specifics(
-        ProcessesToUpdate::Some(&candidates),
-        true,
-        ProcessRefreshKind::nothing()
-            .without_tasks()
-            .with_cmd(UpdateKind::Always)
-            .with_cwd(UpdateKind::Always),
-    );
+    let (system, editors) = editor_processes()?;
 
     let project = comparable_path(project);
-    let matches: Vec<(Pid, Option<Pid>)> = candidates
+    let matches: Vec<(Pid, Option<Pid>)> = editors
         .iter()
         .filter_map(|&pid| system.process(pid))
         .filter(|process| is_interactive_editor_for(process.cmd(), process.cwd(), &project))
@@ -55,6 +27,38 @@ pub fn find_unity_editor_process(project: &ProjectPath) -> Option<Pid> {
         .collect();
 
     select_top_level_process(&matches)
+}
+
+/// Lists the processes running the Unity editor executable, with their command lines and working
+/// directories. `None` if process information is unavailable.
+fn editor_processes() -> Option<(System, Vec<Pid>)> {
+    // First list processes with their names only, which is cheap, then read command lines
+    // and working directories just for the processes running the Unity editor executable.
+    let mut system = System::new().ok()?;
+    system.refresh_processes_specifics(
+        ProcessesToUpdate::All,
+        true,
+        ProcessRefreshKind::nothing().without_tasks(),
+    );
+
+    let editors: Vec<Pid> = system
+        .processes()
+        .iter()
+        .filter(|(_, process)| is_editor_executable(process.name()))
+        .map(|(&pid, _)| pid)
+        .collect();
+
+    if !editors.is_empty() {
+        system.refresh_processes_specifics(
+            ProcessesToUpdate::Some(&editors),
+            true,
+            ProcessRefreshKind::nothing()
+                .without_tasks()
+                .with_cmd(UpdateKind::Always)
+                .with_cwd(UpdateKind::Always),
+        );
+    }
+    Some((system, editors))
 }
 
 /// Returns true if the process with the given ID exists and has not terminated.
@@ -77,6 +81,17 @@ pub fn is_process_running(pid: Pid) -> bool {
         .is_some_and(|process| process.status() != ProcessStatus::Zombie)
 }
 
+/// A path given on a process's command line, with a relative path resolved against the
+/// process's working directory `cwd`. `None` for a relative path if `cwd` is unknown.
+fn resolve_arg(value: &OsStr, cwd: Option<&Path>) -> Option<PathBuf> {
+    let value = Path::new(value);
+    if value.is_absolute() {
+        Some(value.to_path_buf())
+    } else {
+        cwd.map(|cwd| cwd.join(value))
+    }
+}
+
 /// Returns true if a process name is that of the Unity editor executable
 /// (`Unity` on macOS and Linux, `Unity.exe` on Windows).
 fn is_editor_executable(name: &OsStr) -> bool {
@@ -95,20 +110,8 @@ fn is_interactive_editor_for(cmd: &[OsString], cwd: Option<&Path>, project: &Pat
     }
 
     cmd.windows(2).any(|pair| {
-        if !pair[0].eq_ignore_ascii_case("-projectPath") {
-            return false;
-        }
-
-        let value = Path::new(&pair[1]);
-        let resolved = if value.is_absolute() {
-            value.to_path_buf()
-        } else if let Some(cwd) = cwd {
-            cwd.join(value)
-        } else {
-            return false;
-        };
-
-        comparable_path(&resolved) == project
+        pair[0].eq_ignore_ascii_case("-projectPath")
+            && resolve_arg(&pair[1], cwd).is_some_and(|path| comparable_path(&path) == project)
     })
 }
 

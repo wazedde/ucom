@@ -4,7 +4,6 @@
 use crate::templates::UnityTemplateFile;
 use crate::unity::{Major, Minor, ProjectPath, Version};
 use crate::utils::path_ext::PlatformConsistentPathExt;
-use crate::utils::warn_non_fatal;
 use anyhow::bail;
 use std::fs;
 use std::path::PathBuf;
@@ -18,12 +17,14 @@ pub const PERSISTENT_BUILD_SCRIPT_ROOT: &str = "Assets/Plugins/Ucom/Editor";
 const MIN_BUILDER_VERSION: (Major, Minor) = (2021, 3);
 
 /// The version of the builder script that this ucom comes with: `ScriptVersion` in
-/// `templates/UnityBuilder.cs`. Increase both when the editor side gains something an older
-/// script cannot do; comment or formatting changes need no new version.
+/// `templates/UnityBuilder.cs`. Increase both when ucom depends on something an older script
+/// does not do; comment or formatting changes need no new version. ucom refuses to build with an
+/// older installed script.
 ///
 /// - 1: scripts without a `ScriptVersion` (everything before version 2).
 /// - 2: atomic result files, `wait_for_compilation` and `pre_build_args`.
-pub const BUILDER_SCRIPT_VERSION: u32 = 2;
+/// - 3: a result file for builds in a new Unity process (`--ucom-result-file`).
+pub const BUILDER_SCRIPT_VERSION: u32 = 3;
 
 /// Returns an error if the builder scripts do not support the project's Unity version.
 pub fn ensure_builder_supports(unity_version: Version) -> anyhow::Result<()> {
@@ -55,18 +56,38 @@ fn script_version(script: &str) -> Option<u32> {
     rest.split(';').next()?.trim().parse().ok()
 }
 
-/// Warns if the builder script installed in the project is older than the one this ucom comes
-/// with, so some features do not work. A changed copy of the current version is not reported.
-pub fn warn_if_builder_outdated(project: &ProjectPath) {
+/// Returns an error if the builder script is not installed in the project, which `needed_for`
+/// requires; `alternative` follows the install command in the message.
+pub fn ensure_builder_installed(
+    project: &ProjectPath,
+    needed_for: &str,
+    alternative: &str,
+) -> anyhow::Result<()> {
+    if persistent_builder_path(project).exists() {
+        return Ok(());
+    }
+    bail!(
+        "{needed_for} needs {} installed in the project. Install it with:\n\n  \
+         ucom add builder -p {}\n\n\
+         {alternative}",
+        UnityTemplateFile::Builder.as_asset().filename,
+        project.command_arg()
+    );
+}
+
+/// Returns an error if the builder script installed in the project is older than the one this
+/// ucom comes with: ucom relies on what the current script does. A changed copy of the current
+/// version is accepted.
+pub fn ensure_builder_current(project: &ProjectPath) -> anyhow::Result<()> {
     let Some(version) = installed_builder_version(project) else {
-        return;
+        return Ok(());
     };
     if version >= BUILDER_SCRIPT_VERSION {
-        return;
+        return Ok(());
     }
-    warn_non_fatal!(
+    bail!(
         "{} in this project is older than this ucom (script version {version}, current \
-         {BUILDER_SCRIPT_VERSION}), so newer build features do not work. Update it with:\n\n  \
+         {BUILDER_SCRIPT_VERSION}). Update it with:\n\n  \
          ucom add builder --force -p {}\n\n\
          This replaces the file; apply any changes of your own to the new version again.",
         UnityTemplateFile::Builder.as_asset().filename,
@@ -94,6 +115,23 @@ mod tests {
     fn the_embedded_builder_has_the_current_script_version() {
         let script = UnityTemplateFile::Builder.as_asset().content;
         assert_eq!(script_version(script), Some(BUILDER_SCRIPT_VERSION));
+    }
+
+    #[test]
+    fn an_older_installed_builder_is_refused() {
+        let (_dir, project) = temp_project("builder-current");
+        // Not installed: a build injects the current one.
+        assert!(ensure_builder_current(&project).is_ok());
+
+        let path = persistent_builder_path(&project);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let script = |version: u32| format!("public const int ScriptVersion = {version};");
+        fs::write(&path, script(BUILDER_SCRIPT_VERSION)).unwrap();
+        assert!(ensure_builder_current(&project).is_ok());
+
+        fs::write(&path, script(BUILDER_SCRIPT_VERSION - 1)).unwrap();
+        let error = ensure_builder_current(&project).unwrap_err().to_string();
+        assert!(error.contains("ucom add builder --force"), "{error}");
     }
 
     #[test]

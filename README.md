@@ -126,9 +126,10 @@ Flags:
 
 Not applicable when building via the open editor:
 
-- `--mode` and `--inject` - The build runs in the open editor, which needs the persistent build script
-- `--method` and extra Unity arguments after `--` - Not supported over IPC; ucom prints a warning when
-  they are set
+- `--inject` - The build runs in the open editor, which needs the persistent build script
+- `--mode` - Leave it out, or use `editor`: the other modes cannot be honoured by the open editor (it does not quit,
+  and Unity cannot open the project a second time in batch mode), so ucom refuses them and builds nothing
+- Extra Unity arguments after `--` - Not supported over IPC; ucom prints a warning when they are set
 
 ## Build Options
 
@@ -148,7 +149,16 @@ Use `-v` to see Unity's log instead; it is always kept in the log file.
 - `batch` - Headless, quit after build (default)
 - `batch-nogfx` - Headless without graphics
 - `editor-quit` - GUI build, quit after
-- `editor` - GUI build, stay open
+- `editor` - GUI build, stay open: ucom ends when the build has finished and leaves the editor open; Ctrl+C stops
+  waiting without closing the editor. The editor writes its own log (`Logs/Editor.log`), as when opened any other way;
+  the build log is a copy of it, so later builds in that editor work as in any open editor. Because the editor stays open for later builds,
+  this mode needs the build script installed in the project (`ucom add builder`, or `--inject persistent`)
+
+In every mode, and in an open editor, the build script writes the build's result to a file when it has finished.
+The result decides the outcome, not Unity's exit code. If Unity exits without a result, for example because the
+project's scripts do not compile in batch mode, ucom reports the errors from Unity's log. With a window (`editor`,
+`editor-quit`), Unity opens a project whose scripts do not compile in Safe Mode instead, and does not build; ucom then
+waits until you close the editor.
 
 ### Common Flags
 
@@ -236,11 +246,11 @@ directory is not writable, ucom continues without caching and prints a warning.
 
 ## Build Script Templates
 
-The `build` command injects `UnityBuilder.cs` into your project. Control this behavior with `--inject`:
+Every build runs `UnityBuilder.cs`. If the project does not have it, the `build` command injects it. Control this
+behavior with `--inject`:
 
 - `auto` (default) - Inject temporarily, remove after build
 - `persistent` - Inject and leave in project
-- `off` - Don't inject, fail if script missing
 
 ## Shell Completions
 
@@ -283,7 +293,9 @@ Most commands have short aliases:
 - Git required for `ucom new` with version control
 - iOS builds export Xcode project but don't compile it
 - Editor IPC builds require `UnityBuilder.cs` in project
-- The build script (`UnityBuilder.cs`, `EditorMenu.cs`) requires Unity 2021.3 or newer; `build`, `add builder`, `add builder-menu` and `new --add builder-menu` refuse older versions, except batch builds with `--inject off` and your own `--method`
+- The build script (`UnityBuilder.cs`, `EditorMenu.cs`) requires Unity 2021.3 or newer; `build`, `add builder`, `add builder-menu` and `new --add builder-menu` refuse older versions
+- A `UnityBuilder.cs` in the project that is older than ucom's must be updated (`ucom add builder --force`) before ucom
+  builds with it
 
 ## Help
 

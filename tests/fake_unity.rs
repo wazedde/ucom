@@ -8,6 +8,7 @@
 //! the log file and exit code (batch builds), the command and result files (editor builds), and
 //! how it reacts to Ctrl+C. It does not cover `UnityBuilder.cs` or real Unity behaviour.
 
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitCode, Output, Stdio};
 use std::time::{Duration, Instant};
@@ -51,6 +52,23 @@ const TESTS: &[(&str, fn())] = &[
     (
         "test_run_with_the_log_on_stdout_shows_the_log",
         test_run_with_the_log_on_stdout_shows_the_log,
+    ),
+    (
+        "an_open_editor_refuses_modes_it_cannot_honour",
+        an_open_editor_refuses_modes_it_cannot_honour,
+    ),
+    (
+        "build_in_an_editor_that_stays_open_ends_with_its_result",
+        build_in_an_editor_that_stays_open_ends_with_its_result,
+    ),
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    (
+        "editor_mode_keeps_its_log_when_the_build_log_is_that_file",
+        editor_mode_keeps_its_log_when_the_build_log_is_that_file,
+    ),
+    (
+        "build_without_a_result_reports_unitys_errors",
+        build_without_a_result_reports_unitys_errors,
     ),
     #[cfg(unix)]
     (
@@ -129,6 +147,126 @@ fn batch_build_shows_stages_or_with_verbose_the_log() {
     assert!(!out.contains("Compiling Scripts"), "{out}");
 }
 
+fn an_open_editor_refuses_modes_it_cannot_honour() {
+    let env = TestEnv::new("editor-modes");
+    env.add_builder();
+    let editor = env.start_fake_editor("editor");
+    let build = |mode: &str| {
+        env.ucom(&["build", "webgl", "-p", &env.project_arg(), "--mode", mode])
+            .output()
+            .unwrap()
+    };
+
+    // The open editor would not quit, so nothing is sent to it.
+    let output = build("editor-quit");
+    assert!(!output.status.success(), "{}", describe(&output));
+    assert_contains(&stderr(&output), "cannot be built with --mode editor-quit");
+    assert!(
+        env.ipc_files().is_empty(),
+        "a command was sent: {:?}",
+        env.ipc_files()
+    );
+
+    // The open editor stays open, as 'editor' asks.
+    let output = build("editor");
+    drop(editor);
+    assert_success(&output);
+    assert_contains(&stdout(&output), "via editor");
+}
+
+fn build_in_an_editor_that_stays_open_ends_with_its_result() {
+    let env = TestEnv::new("editor-mode");
+    env.install_fake_editor();
+    let build = || {
+        env.ucom(&[
+            "build",
+            "webgl",
+            "-p",
+            &env.project_arg(),
+            "--mode",
+            "editor",
+        ])
+        .env(FAKE_MODE, "batch-stay")
+        .output()
+        .unwrap()
+    };
+
+    // The editor stays open for later builds, which need the build script installed.
+    let output = build();
+    assert!(!output.status.success(), "{}", describe(&output));
+    assert_contains(&stderr(&output), "ucom add builder");
+
+    env.add_builder();
+    let output = build();
+    assert_success(&output);
+    assert_contains(&stdout(&output), "Succeeded building");
+    assert!(
+        env.injected_scripts().is_empty(),
+        "injected script left behind"
+    );
+    // The editor writes its own log; the build log is a copy, so a later build in this editor
+    // does not write to the editor's log file.
+    let logs = env.project().join("Logs");
+    let editor_log = fs::read_to_string(logs.join("Editor.log")).unwrap();
+    assert_contains(&editor_log, "-logFile");
+    let build_log = fs::read_to_string(logs.join("Build-WebGL.log")).unwrap();
+    assert_eq!(build_log, editor_log);
+    // ucom stopped waiting once it had the result; Unity keeps running.
+    #[cfg(unix)]
+    {
+        assert!(env.fake_is_running(), "Unity was stopped");
+        env.stop_fake();
+    }
+}
+
+/// On a case-insensitive file system, `logs/editor.log` is the editor's own `Logs/Editor.log`;
+/// copying that file onto itself would empty it.
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+fn editor_mode_keeps_its_log_when_the_build_log_is_that_file() {
+    let env = TestEnv::new("editor-mode-same-log");
+    env.install_fake_editor();
+    env.add_builder();
+    let same_log = env.project().join("logs").join("editor.log");
+
+    let output = env
+        .ucom(&[
+            "build",
+            "webgl",
+            "-p",
+            &env.project_arg(),
+            "--mode",
+            "editor",
+            "--log-file",
+            &same_log.to_string_lossy(),
+        ])
+        .env(FAKE_MODE, "batch-stay")
+        .output()
+        .unwrap();
+
+    assert_success(&output);
+    let log = fs::read_to_string(env.project().join("Logs").join("Editor.log")).unwrap();
+    assert_contains(&log, "fake unity");
+    #[cfg(unix)]
+    env.stop_fake();
+}
+
+fn build_without_a_result_reports_unitys_errors() {
+    let env = TestEnv::new("no-result");
+    env.install_fake_editor();
+
+    let output = env
+        .ucom(&["build", "webgl", "-p", &env.project_arg()])
+        .env(FAKE_MODE, "batch-no-result")
+        .output()
+        .unwrap();
+
+    assert!(!output.status.success(), "{}", describe(&output));
+    // Printed while Unity ran, then counted in the error.
+    assert_contains(&stdout(&output), "error CS0103: broken");
+    assert_contains(&stdout(&output), "Failed building");
+    assert_contains(&stderr(&output), "1 error shown above");
+}
+
 fn editor_build_succeeds_and_moves_the_log() {
     let env = TestEnv::new("editor-ok");
     env.add_builder();
@@ -152,6 +290,13 @@ fn editor_build_succeeds_and_moves_the_log() {
     assert_success(&output);
     assert_contains(&stdout(&output), "Succeeded building");
     assert_contains(&stdout(&output), "via editor");
+    // The progress, read from what the editor logged during the build only.
+    assert_contains(&stdout(&output), "Building player");
+    assert!(
+        !describe(&output).contains("before the build"),
+        "{}",
+        describe(&output)
+    );
     let log = fs::read_to_string(env.root.join("build.log")).unwrap();
     assert_contains(&log, "fake editor build");
     assert!(
@@ -431,6 +576,7 @@ impl TestEnv {
         copy_self_to(&exe);
         let child = Command::new(&exe)
             .args(["-projectPath", &self.project_arg()])
+            .args(["-logFile", &self.path_arg("editor.log")])
             .env(FAKE_MODE, mode)
             .env("UCOM_FAKE_DIR", &self.root)
             .stdout(Stdio::null())
@@ -463,16 +609,28 @@ impl TestEnv {
         files
     }
 
-    /// Whether the batch fake whose PID is in `fake.pid` is still running.
+    /// The PID of the batch fake, from `fake.pid`.
     #[cfg(unix)]
-    fn fake_is_running(&self) -> bool {
-        let pid: i32 = fs::read_to_string(self.root.join("fake.pid"))
+    fn fake_pid(&self) -> i32 {
+        fs::read_to_string(self.root.join("fake.pid"))
             .unwrap()
             .trim()
             .parse()
-            .unwrap();
+            .unwrap()
+    }
+
+    /// Whether the batch fake whose PID is in `fake.pid` is still running.
+    #[cfg(unix)]
+    fn fake_is_running(&self) -> bool {
         // SAFETY: signal 0 only checks that the process exists.
-        unsafe { libc::kill(pid, 0) == 0 }
+        unsafe { libc::kill(self.fake_pid(), 0) == 0 }
+    }
+
+    /// Stops the batch fake whose PID is in `fake.pid`.
+    #[cfg(unix)]
+    fn stop_fake(&self) {
+        // SAFETY: signals a process this test started; no memory is involved.
+        unsafe { libc::kill(self.fake_pid(), libc::SIGKILL) };
     }
 }
 
@@ -657,10 +815,15 @@ mod fake {
 
     /// Runs as a fake Unity. Modes:
     ///
-    /// - `batch`: writes its arguments to the `-logFile` log and exits successfully.
+    /// - `batch`: writes its arguments to the `-logFile` log, a successful result to
+    ///   `--ucom-result-file`, and exits.
+    /// - `batch-stay`: like `batch`, then keeps running, as an editor with a window.
+    /// - `batch-no-result`: writes a compile error to the log and exits with 1, without a result,
+    ///   as Unity does when the project's scripts do not compile.
     /// - `batch-wait`: writes the log, then runs until Ctrl+C ends it.
     /// - `batch-ignore-ctrl-c`: like `batch-wait`, but ignores Ctrl+C (Unix only).
-    /// - `editor`: an open editor that answers build commands with a successful result.
+    /// - `editor`: an open editor that answers build commands with a successful result. Writes
+    ///   an error to its `-logFile` log when it starts, and build lines when it builds.
     /// - `editor-silent`: an open editor that never answers.
     /// - `tests`: a test run with one failed, one skipped and one passed test. Writes the test
     ///   progress messages to the log and the results to `-testResults`, and exits with 2.
@@ -689,7 +852,7 @@ mod fake {
         };
 
         match mode {
-            "batch" | "batch-wait" | "batch-ignore-ctrl-c" => {
+            "batch" | "batch-stay" | "batch-no-result" | "batch-wait" | "batch-ignore-ctrl-c" => {
                 #[cfg(unix)]
                 if mode == "batch-ignore-ctrl-c" {
                     // SAFETY: changes this process's own signal disposition only.
@@ -700,13 +863,23 @@ mod fake {
                     if let Some(dir) = Path::new(&log).parent() {
                         let _ = fs::create_dir_all(dir);
                     }
-                    let _ = fs::write(
-                        &log,
-                        format!(
-                            "fake unity {}\nDisplayProgressbar: Compiling Scripts\n",
-                            args.join(" ")
-                        ),
+                    let mut text = format!(
+                        "fake unity {}\nDisplayProgressbar: Compiling Scripts\n",
+                        args.join(" ")
                     );
+                    if mode == "batch-no-result" {
+                        text.push_str("Assets/A.cs(1,2): error CS0103: broken\n");
+                    }
+                    let _ = fs::write(&log, text);
+                }
+                if mode == "batch-no-result" {
+                    return ExitCode::FAILURE;
+                }
+                if matches!(mode, "batch" | "batch-stay") {
+                    let result_file = arg_after("--ucom-result-file").expect("no result file");
+                    let output = arg_after("--ucom-build-output").unwrap_or_default();
+                    let platform = arg_after("--ucom-build-target").unwrap_or_default();
+                    write_result(Path::new(&result_file), "", &output, &platform);
                 }
                 announce_started();
                 if mode != "batch" {
@@ -728,11 +901,16 @@ mod fake {
             }
             "editor" | "editor-silent" => {
                 let project = PathBuf::from(arg_after("-projectPath").expect("no -projectPath"));
+                let log = arg_after("-logFile").map(PathBuf::from);
+                if let Some(log) = &log {
+                    // Logged before any build, so not part of one.
+                    fs::write(log, "Assets/Old.cs(1,1): error CS0001: before the build\n").unwrap();
+                }
                 announce_started();
                 let start = Instant::now();
                 while start.elapsed() < Duration::from_secs(60) {
                     if mode == "editor" {
-                        answer_commands(&project);
+                        answer_commands(&project, log.as_deref());
                     }
                     thread::sleep(Duration::from_millis(100));
                 }
@@ -783,8 +961,9 @@ mod fake {
 "#;
 
     /// Answers each build command file in the project with a successful result, as
-    /// `UnityBuilder.cs` does: the log at the command's `log_path`, then the result file.
-    fn answer_commands(project: &Path) {
+    /// `UnityBuilder.cs` does: the log at the command's `log_path`, then the result file. The
+    /// build's lines are also added to the editor's own log, `editor_log`.
+    fn answer_commands(project: &Path, editor_log: Option<&Path>) {
         let commands = project.join("Temp/ucom-commands");
         let results = project.join("Temp/ucom-results");
         for path in files_in(&commands) {
@@ -802,28 +981,66 @@ mod fake {
             let output_path = command["output_path"].as_str().unwrap();
             let platform = command["platform"].as_str().unwrap();
 
-            fs::write(log_path, "fake editor build\n[Builder] Build succeeded.\n").unwrap();
-            let result = serde_json::json!({
+            // As UnityBuilder.cs: the build has started, and is logged from here on.
+            let (log_file, log_start) = match editor_log {
+                Some(log) => (
+                    log.to_string_lossy().into_owned(),
+                    fs::metadata(log).unwrap().len(),
+                ),
+                None => (String::new(), 0),
+            };
+            let started = serde_json::json!({
                 "uuid": uuid,
-                "status": "success",
-                "message": "Build succeeded",
-                "platform_switched": false,
-                "original_platform": platform,
-                "build_time_seconds": 0.1,
-                "platform_switch_time_seconds": 0.0,
-                "output_path": output_path,
-                "build_result": "Succeeded",
-                "platform": platform,
-                "total_errors": 0,
-                "total_warnings": 0,
-                "log_written": true,
+                "editor_log_path": log_file,
+                "log_start": log_start,
             });
             fs::create_dir_all(&results).unwrap();
-            let tmp = results.join(format!("build-{uuid}.tmp"));
-            fs::write(&tmp, result.to_string()).unwrap();
-            fs::rename(&tmp, results.join(format!("build-{uuid}.json"))).unwrap();
+            let started_file = results.join(format!("build-{uuid}-started.json"));
+            let tmp = started_file.with_extension("json.tmp");
+            fs::write(&tmp, started.to_string()).unwrap();
+            fs::rename(&tmp, &started_file).unwrap();
+
+            let build_lines = "BuildPlayer: start building target 20\n[ 1/1  0s] CopyFiles out\n";
+            if let Some(editor_log) = editor_log {
+                let mut file = fs::OpenOptions::new()
+                    .append(true)
+                    .open(editor_log)
+                    .unwrap();
+                file.write_all(build_lines.as_bytes()).unwrap();
+            }
+            fs::write(
+                log_path,
+                format!("fake editor build\n{build_lines}[Builder] Build succeeded.\n"),
+            )
+            .unwrap();
+            fs::create_dir_all(&results).unwrap();
+            let result_file = results.join(format!("build-{uuid}.json"));
+            write_result(&result_file, uuid, output_path, platform);
             let _ = fs::remove_file(&path);
         }
+    }
+
+    /// Writes a successful result to `path` as `UnityBuilder.cs` does: to a temporary file
+    /// that is renamed into place.
+    fn write_result(path: &Path, uuid: &str, output_path: &str, platform: &str) {
+        let result = serde_json::json!({
+            "uuid": uuid,
+            "status": "success",
+            "message": "Build succeeded",
+            "platform_switched": false,
+            "original_platform": platform,
+            "build_time_seconds": 0.1,
+            "platform_switch_time_seconds": 0.0,
+            "output_path": output_path,
+            "build_result": "Succeeded",
+            "platform": platform,
+            "total_errors": 0,
+            "total_warnings": 0,
+            "log_written": true,
+        });
+        let tmp = path.with_extension("json.tmp");
+        fs::write(&tmp, result.to_string()).unwrap();
+        fs::rename(&tmp, path).unwrap();
     }
 }
 
