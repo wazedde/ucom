@@ -65,7 +65,7 @@ impl Releases {
             .ok_or_else(|| anyhow!("Version {version} not found in releases"))
     }
 
-    pub fn iter(&self) -> impl Iterator<Item = &ReleaseData> {
+    pub fn iter(&self) -> impl DoubleEndedIterator<Item = &ReleaseData> {
         self.releases.iter()
     }
 
@@ -114,7 +114,7 @@ impl SortedReleases {
         self.0.releases.remove(index)
     }
 
-    pub fn iter(&self) -> impl Iterator<Item = &ReleaseData> {
+    pub fn iter(&self) -> impl DoubleEndedIterator<Item = &ReleaseData> {
         self.0.iter()
     }
 

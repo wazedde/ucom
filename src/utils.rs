@@ -6,6 +6,7 @@ use std::fs::{self, File};
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 
+pub mod broken_pipe;
 pub mod cancel;
 pub mod content_cache;
 pub mod native_progress;

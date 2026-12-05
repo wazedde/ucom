@@ -183,6 +183,12 @@ impl Version {
         self.major == other.major && self.minor == other.minor
     }
 
+    /// Returns whether this version is a newer release of `other`'s major and minor version, as
+    /// `ucom updates` lists them.
+    pub fn is_update_of(self, other: Self) -> bool {
+        self.same_minor(other) && self > other
+    }
+
     /// Returns the `major.minor` part of this version.
     pub fn to_major_minor_string(self) -> String {
         format!("{}.{}", self.major, self.minor)

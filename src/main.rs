@@ -12,7 +12,7 @@ use clap::{ColorChoice, CommandFactory, FromArgMatches, ValueEnum};
 use std::ffi::OsString;
 use std::io::IsTerminal;
 use std::process::ExitCode;
-use utils::{ReportedFailure, cancel};
+use utils::{ReportedFailure, broken_pipe, cancel};
 
 mod cli;
 mod cli_add;
@@ -41,6 +41,7 @@ fn main() -> ExitCode {
     // indicators, temporary files) have run by the time the exit code is chosen here.
     let cli = parse_cli();
     cancel::install_handler();
+    broken_pipe::install_panic_hook();
 
     // Errors go to stderr, so whether they are coloured depends on stderr, not stdout.
     let env = ColourEnv::from_env();
@@ -51,7 +52,14 @@ fn main() -> ExitCode {
     ));
     let error_colour = colour_condition(cli.color, env, std::io::stderr().is_terminal());
 
-    match run(cli) {
+    // A closed stdout makes `println!` panic; unwinding runs the destructors before ucom ends.
+    let result = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(cli))) {
+        Ok(result) => result,
+        Err(payload) if broken_pipe::is_broken_pipe(&*payload) => return broken_pipe::exit(),
+        Err(payload) => std::panic::resume_unwind(payload),
+    };
+
+    match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => match ReportedFailure::find(&e) {
             Some(&ReportedFailure::Silent { exit_code, .. }) => ExitCode::from(exit_code),
@@ -182,7 +190,9 @@ fn run(cli: Cli) -> anyhow::Result<()> {
         }) => install(&arguments, UpdatePolicy::Incremental)
             .context("Cannot install the Unity version"),
 
-        Command::Info(arguments) => project_info(&arguments).context("Cannot show project info"),
+        Command::Info(arguments) => {
+            project_info(&arguments, verbosity).context("Cannot show project info")
+        }
 
         Command::Updates(arguments) => find_project_updates(&arguments, UpdatePolicy::Incremental)
             .context("Cannot show Unity updates for the project"),

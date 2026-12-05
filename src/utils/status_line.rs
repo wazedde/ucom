@@ -51,7 +51,7 @@ impl Shown {
     /// Draws the newest status line, if any.
     fn redraw(&mut self) {
         if let Some(line) = self.lines.last() {
-            let width = crossterm::terminal::size().map_or(80, |(w, _)| usize::from(w));
+            let width = crate::utils::report::terminal_width();
             draw(line.label, &fit_message(line.label, &line.msg, width)).ok();
             self.visible = true;
         }

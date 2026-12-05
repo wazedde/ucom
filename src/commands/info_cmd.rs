@@ -1,3 +1,4 @@
+use crate::cli::Verbosity;
 use crate::cli_info::{InfoArguments, PackagesInfoLevel};
 use crate::commands::output::Mark;
 use crate::commands::release_issue::report_error_description;
@@ -6,20 +7,27 @@ use crate::unity::project::{
     PackageInfo, PackageSource, Packages, PackagesAvailability, ProjectPath, ProjectSettings,
     walk_visible_directories,
 };
-use crate::unity::release_api::{UpdatePolicy, fetch_latest_releases};
+use crate::unity::release_api::{SortedReleases, UpdatePolicy, fetch_latest_releases};
+use crate::unity::release_api_data::ReleaseData;
+use crate::unity::release_api_data::ReleaseIssue;
 use crate::unity::{BuildProfilesStatus, Version, release_notes_url};
 use crate::utils;
 use crate::utils::path_ext::PlatformConsistentPathExt;
 use crate::utils::report::{HeaderLevel, Report};
+use crate::utils::warn_non_fatal;
 use itertools::Itertools;
+use std::fmt::{self, Display, Formatter};
 use std::path::Path;
 use yansi::Paint;
 
+/// The first Unity version with the Package Manager (`Packages/manifest.json`).
+const FIRST_PACKAGE_MANAGER_MAJOR: u16 = 2018;
+
 /// Shows project information.
-pub fn project_info(arguments: &InfoArguments) -> anyhow::Result<()> {
+pub fn project_info(arguments: &InfoArguments, verbosity: Verbosity) -> anyhow::Result<()> {
     let path = arguments.project.dir.as_path();
     if arguments.recursive {
-        show_recursive_project_info(path, arguments.packages, arguments.report)
+        show_recursive_project_info(path, arguments.packages, arguments.report, verbosity)
     } else {
         show_project_info(
             path,
@@ -30,35 +38,95 @@ pub fn project_info(arguments: &InfoArguments) -> anyhow::Result<()> {
     }
 }
 
+/// What the summary of `info -r` shows of a project.
+struct ProjectSummary {
+    name: String,
+    /// The project's info, or why it could not be read.
+    info: Result<VersionInfo, String>,
+}
+
+/// A project's Unity version, whether it is installed, its issue and the latest release of its
+/// minor version. Without release data, there is no issue and no latest release.
+struct VersionInfo {
+    version: Version,
+    is_installed: bool,
+    issue: ReleaseIssue,
+    latest: Option<LatestRelease>,
+}
+
+/// A newer release of the same minor version, its own issue, and whether it is installed.
+struct LatestRelease {
+    version: Version,
+    issue: ReleaseIssue,
+    is_installed: bool,
+}
+
+/// The release data, loaded once per run, or why it could not be loaded.
+type ReleasesResult = Result<SortedReleases, String>;
+
+fn load_releases() -> ReleasesResult {
+    fetch_latest_releases(UpdatePolicy::Incremental).map_err(|e| format!("{e:#}"))
+}
+
 fn show_recursive_project_info(
     path: &Path,
     packages_level: PackagesInfoLevel,
     show_release_notes: bool,
+    verbosity: Verbosity,
 ) -> anyhow::Result<()> {
-    let report = if show_release_notes {
-        yansi::disable();
-        Report::Markdown
-    } else {
-        Report::Terminal
-    };
+    let report = Report::new(show_release_notes);
 
     let path = utils::resolve_absolute_dir_path(&path)?;
-    report.paragraph(format_args!(
-        "Searching for Unity projects in: {}",
-        path.normalized_display()
-    ));
+    if !verbosity.is_quiet() {
+        report.paragraph(format_args!(
+            "Searching for Unity projects in: {}",
+            path.normalized_display()
+        ));
+    }
 
+    // Loaded when the first project is found, so a search without projects needs no download.
+    let mut releases = None;
+    let mut summaries = Vec::new();
     let mut directories = walk_visible_directories(path, 5);
-    while let Some(Ok(entry)) = directories.next() {
-        if let Ok(path) = ProjectPath::from_dir(entry.path()) {
-            report.blank_line();
-            if let Err(err) = print_project_info(&path, packages_level, &report, show_release_notes)
-            {
-                report.list_item(format_args!("{la} {err}", la = "Error:".tone(Tone::Error)));
+    while let Some(entry) = directories.next() {
+        let entry = match entry {
+            Ok(entry) => entry,
+            // An unreadable directory is skipped; the search goes on.
+            Err(err) => {
+                let path = err
+                    .path()
+                    .map(|p| format!(" {}", p.normalized_display()))
+                    .unwrap_or_default();
+                let reason = err
+                    .io_error()
+                    .map_or_else(|| err.to_string(), ToString::to_string);
+                warn_non_fatal!("Cannot search{path}: {reason}");
+                continue;
             }
+        };
+        if let Ok(project) = ProjectPath::from_dir(entry.path()) {
+            report.blank_line();
+            let releases = releases.get_or_insert_with(load_releases);
+            let info = print_project_info(
+                &project,
+                releases,
+                packages_level,
+                &report,
+                show_release_notes,
+            )
+            .map_err(|err| {
+                report.list_item(format_args!("{la} {err}", la = "Error:".tone(Tone::Error)));
+                err.to_string()
+            });
+            summaries.push(ProjectSummary {
+                name: project_name(&project),
+                info,
+            });
             directories.skip_current_dir();
         }
     }
+
+    print_summary(&summaries, &report);
     Ok(())
 }
 
@@ -68,42 +136,82 @@ fn show_project_info(
     show_release_notes: bool,
     project_hint: &str,
 ) -> anyhow::Result<()> {
-    let report = if show_release_notes {
-        yansi::disable();
-        Report::Markdown
-    } else {
-        Report::Terminal
-    };
-    let version = print_project_info(
-        &ProjectPath::from_dir(path)?,
+    let report = Report::new(show_release_notes);
+    let project = ProjectPath::from_dir(path)?;
+    let info = print_project_info(
+        &project,
+        &load_releases(),
         packages_level,
         &report,
         show_release_notes,
     )?;
 
-    if !version.is_editor_installed()? {
+    if !info.is_installed || info.latest.is_some() {
         report.blank_line();
+    }
+    if !info.is_installed {
         report.paragraph(format_args!(
             "Install Unity version {ve} with: {cmd}",
-            ve = version.bold(),
+            ve = info.version.bold(),
             cmd = format_args!("ucom install{project_hint}").bold()
+        ));
+    }
+    if let Some(latest) = &info.latest {
+        report.paragraph(format_args!(
+            "See what changed up to {ve} with: {cmd}",
+            ve = latest.version.bold(),
+            cmd = format_args!("ucom updates{project_hint}").bold()
         ));
     }
 
     Ok(())
 }
 
+fn project_name(project: &ProjectPath) -> String {
+    project.file_name().map_or_else(
+        || project.to_string_lossy().into_owned(),
+        |n| n.to_string_lossy().into_owned(),
+    )
+}
+
 fn print_project_info(
     project: &ProjectPath,
+    releases: &ReleasesResult,
     packages_level: PackagesInfoLevel,
     report: &Report,
     show_release_notes: bool,
-) -> anyhow::Result<Version> {
+) -> anyhow::Result<VersionInfo> {
     let unity_version = project.unity_version()?;
-    report.header(
-        format_args!("Project info for: {}", project.normalized_display()),
-        HeaderLevel::H1,
-    );
+    print_project_header(project, report);
+
+    // Without release data (offline without a cache, or a version the release API does not
+    // list), the project's own info is still shown.
+    let release: Result<&ReleaseData, String> = match releases {
+        Ok(releases) => releases
+            .get_by_version(unity_version)
+            .map_err(|e| e.to_string()),
+        Err(e) => Err(e.clone()),
+    };
+    let info = VersionInfo {
+        version: unity_version,
+        is_installed: unity_version.is_editor_installed()?,
+        issue: release
+            .as_ref()
+            .map_or(ReleaseIssue::NoIssue, |r| r.issue()),
+        latest: match releases {
+            Ok(releases) => latest_release_of_minor(releases, unity_version)?,
+            Err(_) => None,
+        },
+    };
+
+    print_unity_version(&info, report);
+    if let Err(err) = &release {
+        report.list_item(format_args!(
+            "{m}: {e}",
+            m = "No release information".tone(Tone::Warning),
+            e = err.tone(Tone::Warning),
+        ));
+    }
 
     match ProjectSettings::from_project(project) {
         Ok(ps) => {
@@ -121,30 +229,8 @@ fn print_project_info(
         }
     }
 
-    let releases = fetch_latest_releases(UpdatePolicy::Incremental)?;
-    let release = releases.get_by_version(unity_version)?;
-    let is_installed = unity_version.is_editor_installed()?;
-
-    let issue = release.issue();
-
-    let version_marker = issue.mark_or(Mark::installed(is_installed));
-
-    report.marked_item(
-        format_args!(
-            "Unity version: {vs} - {rn} ({st})",
-            vs = unity_version.tone(issue.tone()).bold(),
-            rn = release_notes_url(unity_version).tone(Tone::Link),
-            st = if is_installed {
-                "installed"
-            } else {
-                "not installed"
-            }
-        ),
-        version_marker.bold_all(),
-    );
-
-    if issue.has_issue() {
-        report_error_description(report, &issue);
+    if info.issue.has_issue() {
+        report_error_description(report, &info.issue);
     }
 
     // Print the available build profiles
@@ -158,10 +244,10 @@ fn print_project_info(
     }
 
     if packages_level != PackagesInfoLevel::None {
-        print_project_packages(project, packages_level, report)?;
+        print_project_packages(project, unity_version, packages_level, report)?;
     }
 
-    if show_release_notes {
+    if show_release_notes && let Ok(release) = release {
         let url = &release.release_notes.url;
         let body = utils::content_cache::fetch_content(url)?;
 
@@ -172,44 +258,228 @@ fn print_project_info(
         );
         report.paragraph(body);
     }
-    Ok(unity_version)
+    Ok(info)
+}
+
+/// The newest release with the same major and minor version, if it is newer than `version`.
+fn latest_release_of_minor(
+    releases: &SortedReleases,
+    version: Version,
+) -> anyhow::Result<Option<LatestRelease>> {
+    // Sorted oldest first, so the first match from the end is the newest.
+    releases
+        .iter()
+        .rev()
+        .find(|r| r.version.is_update_of(version))
+        .map(|r| {
+            Ok(LatestRelease {
+                version: r.version,
+                issue: r.issue(),
+                is_installed: r.version.is_editor_installed()?,
+            })
+        })
+        .transpose()
+}
+
+/// Prints the project's Unity version, and the latest release of its minor version if that is
+/// newer.
+fn print_unity_version(info: &VersionInfo, report: &Report) {
+    // A release issue matters more than whether the editor is installed.
+    let mark = info.issue.mark_or(Mark::installed(info.is_installed));
+    report.marked_item(
+        format_args!(
+            "Unity version: {} ({})",
+            version_link(&info.version, info.issue.tone(), report),
+            installed_text(info.is_installed)
+        ),
+        mark.bold_all(),
+    );
+
+    if let Some(latest) = &info.latest {
+        report.list_item(format_args!(
+            "Latest {mm}: {v} ({st}){tag}",
+            mm = latest.version.to_major_minor_string(),
+            v = version_link(&latest.version, latest.issue.tone_or(Tone::Update), report),
+            st = installed_text(latest.is_installed),
+            tag = latest.issue.issue_tag(),
+        ));
+    }
+}
+
+const fn installed_text(is_installed: bool) -> &'static str {
+    if is_installed {
+        "installed"
+    } else {
+        "not installed"
+    }
+}
+
+/// A version in bold and in `tone`, linked to its release notes.
+fn version_link<'a>(version: &'a Version, tone: Tone, report: &Report) -> impl Display + 'a {
+    report.link(version.tone(tone).bold(), release_notes_url(*version))
+}
+
+/// Prints the line that starts a project's info: a rule with the project's directory name and the
+/// full path below it, or a header in Markdown.
+fn print_project_header(project: &ProjectPath, report: &Report) {
+    if report.is_markdown() {
+        report.section(format_args!(
+            "Project info for: {}",
+            project.normalized_display()
+        ));
+    } else {
+        report.section(project_name(project));
+        report.paragraph(project.normalized_display());
+    }
+}
+
+/// Prints the summary of `info -r`: the counts, then one line per project.
+fn print_summary(summaries: &[ProjectSummary], report: &Report) {
+    if summaries.is_empty() {
+        report.blank_line();
+        report.paragraph("No Unity projects found.");
+        return;
+    }
+
+    let infos = summaries
+        .iter()
+        .filter_map(|s| s.info.as_ref().ok())
+        .collect_vec();
+    let count = |f: fn(&VersionInfo) -> bool| infos.iter().filter(|i| f(i)).count();
+    let counts = [
+        (count(|i| i.is_installed), "installed"),
+        (count(|i| !i.is_installed), "not installed"),
+        (count(|i| i.latest.is_some()), "with a newer patch release"),
+        (
+            count(|i| i.issue.is_error()),
+            "with a serious release issue",
+        ),
+        (
+            count(|i| i.issue.is_warning()),
+            "with a known release issue",
+        ),
+        (summaries.len() - infos.len(), "could not be read"),
+    ]
+    .into_iter()
+    .filter(|(n, _)| *n > 0)
+    .map(|(n, label)| format!("{n} {label}"))
+    .join(", ");
+
+    report.blank_line();
+    report.section("Summary");
+    report.paragraph(format_args!(
+        "{n} {projects}: {counts}",
+        n = summaries.len(),
+        projects = if summaries.len() == 1 {
+            "project"
+        } else {
+            "projects"
+        },
+    ));
+    report.blank_line();
+
+    let name_width = summaries
+        .iter()
+        .map(|s| s.name.chars().count())
+        .max()
+        .unwrap_or(0);
+    let version_width = infos
+        .iter()
+        .map(|i| i.version.format_len())
+        .max()
+        .unwrap_or(0);
+    let update_width = infos
+        .iter()
+        .filter_map(|i| i.latest.as_ref())
+        .map(|l| UpdateColumn::ARROW.len() + l.version.format_len())
+        .max()
+        .unwrap_or(0);
+
+    for summary in summaries {
+        let name = &summary.name;
+        match &summary.info {
+            Ok(info) => {
+                // Columns are padded only when something follows, so lines end without spaces.
+                let has_tag = info.issue.has_issue();
+                let version_width = if has_tag || info.latest.is_some() {
+                    version_width
+                } else {
+                    0
+                };
+                let update_width = if has_tag { update_width } else { 0 };
+                report.marked_item(
+                    format_args!(
+                        "{name:<name_width$}  {v:<version_width$}{u:<update_width$}{tag}",
+                        v = info.version.tone(info.issue.tone()),
+                        u = UpdateColumn(info.latest.as_ref()),
+                        tag = info.issue.issue_tag(),
+                    ),
+                    info.issue.mark_or(Mark::installed(info.is_installed)),
+                );
+            }
+            Err(err) => {
+                report.marked_item(
+                    format_args!("{name:<name_width$}  {}", err.tone(Tone::Error)),
+                    Mark::NoInfo,
+                );
+            }
+        }
+    }
+}
+
+/// The update column of the summary: an arrow and the newer version, toned by its own issue, or
+/// nothing. Honours the width.
+struct UpdateColumn<'a>(Option<&'a LatestRelease>);
+
+impl UpdateColumn<'_> {
+    const ARROW: &'static str = "  -> ";
+}
+
+impl Display for UpdateColumn<'_> {
+    fn fmt(&self, f: &mut Formatter) -> fmt::Result {
+        let width = f.width().unwrap_or(0);
+        match self.0 {
+            Some(latest) => write!(
+                f,
+                "{}{:<w$}",
+                Self::ARROW,
+                latest.version.tone(latest.issue.tone_or(Tone::Update)),
+                w = width.saturating_sub(Self::ARROW.len())
+            ),
+            None => write!(f, "{:width$}", ""),
+        }
+    }
 }
 
 /// Show packages used by the project.
 fn print_project_packages(
     project: &ProjectPath,
+    unity_version: Version,
     package_level: PackagesInfoLevel,
     report: &Report,
 ) -> anyhow::Result<()> {
     let availability = Packages::from_project(project)?;
 
-    match availability {
+    let warning = match availability {
+        // Projects from before the Package Manager have no manifest.
+        PackagesAvailability::NoManifest if unity_version.major < FIRST_PACKAGE_MANAGER_MAJOR => {
+            return Ok(());
+        }
         PackagesAvailability::NoManifest => {
-            report.list_item(
-                "No `manifest.json` file found, no packages info available.".tone(Tone::Warning),
-            );
-            Ok(())
+            "No `manifest.json` file found, no packages info available."
         }
         PackagesAvailability::LockFileDisabled => {
-            report.list_item(
-                "Packages lock file is disabled in `manifest.json`, no packages info available."
-                    .tone(Tone::Warning),
-            );
-            Ok(())
+            "Packages lock file is disabled in `manifest.json`, no packages info available."
         }
         PackagesAvailability::NoLockFile => {
-            report.list_item(
-                "No `packages-lock.json` file found, no packages info available."
-                    .tone(Tone::Warning),
-            );
-            Ok(())
+            "No `packages-lock.json` file found, no packages info available."
         }
         PackagesAvailability::Packages(packages) => {
             let mut packages = packages
                 .dependencies
                 .iter()
                 .filter(|(name, package)| package_level.is_allowed(name, package))
-                .sorted_unstable_by(|(_, pi1), (_, pi2)| pi1.source.cmp(&pi2.source))
+                .sorted_by(|(n1, pi1), (n2, pi2)| (pi1.source, n1).cmp(&(pi2.source, n2)))
                 .peekable();
 
             if packages.peek().is_none() {
@@ -225,14 +495,35 @@ fn print_project_packages(
             );
 
             for (name, package) in packages {
-                report.list_item(format_args!(
+                let line = format!(
                     "{ps} {name} ({pv})",
                     ps = package.source.as_ref().map_or("?", |s| s.to_short_str()),
                     pv = package.version,
-                ));
+                );
+                if package.is_unpinned_git() {
+                    report.list_item(format_args!(
+                        "{} {}",
+                        line.tone(Tone::Warning),
+                        "unpinned".tone(Tone::Warning)
+                    ));
+                } else {
+                    report.list_item(line);
+                }
             }
-            Ok(())
+            return Ok(());
         }
+    };
+
+    report.blank_line();
+    report.list_item(warning.tone(Tone::Warning));
+    Ok(())
+}
+
+impl PackageInfo {
+    /// A git package without a revision (`#tag`, `#branch` or `#commit`): Unity fetches the
+    /// default branch's newest commit when it resolves packages again.
+    fn is_unpinned_git(&self) -> bool {
+        self.source == Some(PackageSource::Git) && !self.version.contains('#')
     }
 }
 

@@ -9,6 +9,7 @@ use std::time::Duration;
 use std::time::Instant;
 use std::{fs, io, thread};
 
+use crate::utils::broken_pipe;
 use crate::utils::cancel::{self, CancelState, CancellableWait};
 use crate::utils::warn_non_fatal;
 
@@ -148,13 +149,19 @@ pub fn wait_with_log_output(mut cmd: Command, log_file: &Path) -> Result<(), Com
     stop_monitoring.store(true, Ordering::Release);
 
     // Wait for the log monitor thread to finish.
-    let monitored = log_monitor
-        .join()
-        .map_err(|e| io::Error::other(format!("Echo runner thread panicked: {e:?}")));
+    let monitored = match log_monitor.join() {
+        Ok(result) => result,
+        // Stdout was closed, as in `ucom build webgl | head`: the log can no longer be shown,
+        // which needs no warning.
+        Err(payload) if broken_pipe::is_broken_pipe(&*payload) => Ok(()),
+        Err(e) => Err(io::Error::other(format!(
+            "Echo runner thread panicked: {e:?}"
+        ))),
+    };
 
     let status = status?;
     // The log is only shown; Unity's exit status decides the outcome.
-    if let Err(e) = monitored.flatten() {
+    if let Err(e) = monitored {
         warn_non_fatal!("Stopped showing the Unity log: {e}");
     }
     // Processes started by Unity can keep the stderr pipe open after Unity exits, so this wait

@@ -26,12 +26,7 @@ pub fn find_project_updates(
         find_available_updates(current_version, mode)?
     };
 
-    let report = if arguments.report {
-        yansi::disable();
-        Report::Markdown
-    } else {
-        Report::Terminal
-    };
+    let report = Report::new(arguments.report);
 
     print_project_header(&setup.project, &report);
     report.blank_line();

@@ -5,10 +5,9 @@ use crate::style_definitions::{Styled, Tone};
 use crate::unity::Version;
 use crate::unity::release_api::{UpdatePolicy, fetch_latest_releases};
 use crate::unity::release_api_data::{LabelElement, ReleaseIssue};
-use crate::utils::report::{HeaderLevel, Report, WrapMode};
+use crate::utils::report::{HeaderLevel, Report, WrapMode, links_enabled};
 use crate::utils::warn_non_fatal;
 use std::fmt::{self, Display, Formatter};
-use std::io::IsTerminal;
 
 /// Terminal styling for a release's issue.
 impl ReleaseIssue {
@@ -74,9 +73,9 @@ impl Display for IssueTag<'_> {
             (Some(label), _) => {
                 let text = label.label_text.to_uppercase();
                 let text = text.tone(self.tone);
-                // A link only on a terminal: forced colour must not put link codes in logs.
+                // Without a link, the URL is not repeated: the issue's description holds it.
                 match extract_first_url(&label.description) {
-                    Some(url) if std::io::stdout().is_terminal() => {
+                    Some(url) if links_enabled() => {
                         write!(f, " [{}]", text.link(url))
                     }
                     _ => write!(f, " [{text}]"),

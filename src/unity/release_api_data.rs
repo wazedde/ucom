@@ -51,7 +51,6 @@ pub enum ReleaseIssue {
     Warning(LabelElement),
 }
 
-#[allow(dead_code)]
 impl ReleaseIssue {
     pub fn is_error(&self) -> bool {
         matches!(self, ReleaseIssue::Error(_))

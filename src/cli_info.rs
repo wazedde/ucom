@@ -9,7 +9,8 @@ pub struct InfoArguments {
     #[command(flatten)]
     pub project: ProjectArg,
 
-    /// Recursively search directories for the Unity project.
+    /// Show every Unity project in the directory and its subdirectories, up to 5 levels deep,
+    /// followed by a summary.
     #[arg(short = 'r', long)]
     pub recursive: bool,
 
