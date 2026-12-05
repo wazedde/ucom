@@ -234,6 +234,8 @@ fn collect_version_update_info<'a>(
 /// └ ALPHA 6000.6.0a3  (2026-04-15)
 /// ...
 /// ```
+/// Each version links to its release notes. Where links are not shown (not a terminal), the
+/// URL follows the line, before the tag.
 fn display_latest_versions(
     installed: Option<&Installations>,
     pattern: Option<&VersionPattern>,
@@ -286,10 +288,15 @@ fn display_latest_versions(
             let stream = latest.stream;
 
             report.paragraph(format_args!(
-                "{bp}{stream} {vs:<version_col_width$} ({rd})",
+                "{bp}{stream} {vs} ({rd}){rn}",
                 bp = BranchPrefix(connector, stream),
-                vs = latest.version,
+                vs = NotesLinkedVersion {
+                    version: latest.version,
+                    tone: Tone::Plain,
+                    width: version_col_width
+                },
                 rd = latest.release_date.format("%Y-%m-%d"),
+                rn = NotesUrl(latest.version),
             ));
         } else {
             display_installed_versions_line(
@@ -429,8 +436,13 @@ fn display_installed_versions_line(
         Tag::Outdated
     };
     let release_info = format_args!(
-        "{stream} {vs:<version_col_width$} ({release_date}) Installed: {joined_versions} {tag}",
-        vs = version.tone(tag.tone()),
+        "{stream} {vs} ({release_date}) Installed: {joined_versions}{rn} {tag}",
+        vs = NotesLinkedVersion {
+            version,
+            tone: tag.tone(),
+            width: version_col_width
+        },
+        rn = NotesUrl(version),
     );
     report.paragraph(format_args!(
         "{bp}{ri}",
