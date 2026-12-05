@@ -4,6 +4,7 @@ pub use releases::{ReleaseStream, ReleaseUpdates, find_available_updates, releas
 pub use version::{BuildType, Major, Minor, Version};
 pub use version_pattern::VersionPattern;
 
+pub mod editor_modules;
 pub mod editor_process;
 pub mod installations;
 pub mod project;

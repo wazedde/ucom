@@ -66,7 +66,7 @@ ucom test playmode --categories "!Slow;UI"         # Filter by category
 ### Unity Version Management
 
 ```bash
-ucom list                                          # List installed versions
+ucom list                                          # List installed versions and their platforms
 ucom list --status                                 # Check installed versions for updates
 ucom list --latest                                 # Show latest releases
 ucom list --available -u '2022.3.*'                # Show all 2022.3 releases

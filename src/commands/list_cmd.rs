@@ -5,6 +5,7 @@ use std::fmt::{Display, Formatter};
 use crate::cli_list::{ListArguments, ListType};
 use crate::commands::output::{Mark, Tag};
 use crate::style_definitions::{Styled, Tone};
+use crate::unity::editor_modules::EditorModules;
 use crate::unity::installations::{Installations, SortedVersions};
 use crate::unity::release_api::{
     Releases, SortedReleases, UpdatePolicy, fetch_latest_releases, load_cached_releases,
@@ -12,7 +13,7 @@ use crate::unity::release_api::{
 use crate::unity::release_api_data::{ReleaseData, ReleaseIssue};
 use crate::unity::{ReleaseStream, Version, VersionPattern, release_notes_url};
 use crate::utils::path_ext::PlatformConsistentPathExt;
-use crate::utils::report::{HeaderLevel, Report};
+use crate::utils::report::{HeaderLevel, Report, links_enabled};
 use crate::utils::vec1::Vec1;
 
 //
@@ -49,11 +50,13 @@ pub fn list_versions(arguments: &ListArguments, mode: UpdatePolicy) -> anyhow::R
 /// Prints list of installed versions.
 /// ```
 /// Unity versions in: /Applications/Unity/Hub/Editor/ (suggested: SUPP 6000.4.3f1)
-/// ┬── LTS 6000.3.5f1  (2026-01-21) ! https://unity.com/releases/editor/whats-new/6000.3.5f1#notes [WARNING]
-/// └── LTS 6000.3.11f1 (2026-03-11) - https://unity.com/releases/editor/whats-new/6000.3.11f1#notes
-/// ┬─ SUPP 6000.4.2f1  (2026-04-09) - https://unity.com/releases/editor/whats-new/6000.4.2f1#notes
-/// └─ SUPP 6000.4.3f1  (2026-04-15) - https://unity.com/releases/editor/whats-new/6000.4.3f1#notes
+/// ┬── LTS 6000.3.5f1  (2026-01-21) ! Android, iOS, macOS (Mono), Web [WARNING]
+/// └── LTS 6000.3.11f1 (2026-03-11) - Android, iOS, macOS (Mono, IL2CPP), Web, Windows (Mono)
+/// ┬─ SUPP 6000.4.2f1  (2026-04-09) - macOS (Mono)
+/// └─ SUPP 6000.4.3f1  (2026-04-15) - macOS (Mono, IL2CPP), Web
 /// ```
+/// Each version links to its release notes. Where links are not shown (not a terminal), the
+/// URL follows the platforms.
 fn display_installed_versions(installed: &Installations, mode: UpdatePolicy) -> anyhow::Result<()> {
     let releases = if mode == UpdatePolicy::Incremental {
         load_cached_releases()?
@@ -72,34 +75,40 @@ fn display_installed_versions(installed: &Installations, mode: UpdatePolicy) -> 
     );
 
     if releases.is_empty() {
-        display_basic_list(&installed.versions, &report);
+        display_basic_list(installed, &report);
     } else {
-        display_list_with_release_dates(&installed.versions, &releases, &report);
+        display_list_with_release_dates(installed, &releases, &report);
     }
 
     Ok(())
 }
 
-fn display_basic_list(installed: &SortedVersions, report: &Report) {
-    let version_groups = group_versions_by_minor(installed);
+fn display_basic_list(installed: &Installations, report: &Report) {
+    let version_groups = group_versions_by_minor(&installed.versions);
     let version_col_width = find_max_version_length(&version_groups);
 
     for (position, info) in version_groups.iter_positioned() {
         report.paragraph(format_args!(
-            "{connector}─ {vs:<version_col_width$} - {rn}",
+            "{connector}─ {vs} {mk} {pl}{rn}",
             connector = branch_connector(position),
-            vs = info.version,
-            rn = release_notes_url(info.version).tone(Tone::Link)
+            vs = NotesLinkedVersion {
+                version: info.version,
+                tone: Tone::Plain,
+                width: version_col_width
+            },
+            mk = Mark::Bullet,
+            pl = Platforms(&EditorModules::read(&installed.editor_dir(info.version))),
+            rn = NotesUrl(info.version),
         ));
     }
 }
 
 fn display_list_with_release_dates(
-    installed: &SortedVersions,
+    installed: &Installations,
     releases: &Releases,
     report: &Report,
 ) {
-    let version_groups = group_versions_by_minor(installed);
+    let version_groups = group_versions_by_minor(&installed.versions);
     let version_col_width = find_max_version_length(&version_groups);
 
     for (position, info) in version_groups.iter_positioned() {
@@ -108,6 +117,7 @@ fn display_list_with_release_dates(
             releases.iter().find(|p| p.version == info.version),
             version_col_width,
             Some(info.version) == releases.suggested_version,
+            &EditorModules::read(&installed.editor_dir(info.version)),
         );
 
         report.paragraph(format_args!(
@@ -127,8 +137,8 @@ fn display_list_with_release_dates(
 /// Updates for Unity versions in: /Applications/Unity/Hub/Editor/ (suggested: SUPP 6000.4.3f1)
 /// ┬── LTS 6000.3.5f1  (2026-01-21) [WARNING]
 /// ├── LTS 6000.3.11f1 (2026-03-11) [OUTDATED]
-/// ├── LTS 6000.3.12f1 (2026-03-25) [NEW] https://unity.com/releases/editor/whats-new/6000.3.12f1#notes
-/// └── LTS 6000.3.13f1 (2026-04-08) [NEW] https://unity.com/releases/editor/whats-new/6000.3.13f1#notes
+/// ├── LTS 6000.3.12f1 (2026-03-25) [NEW]
+/// └── LTS 6000.3.13f1 (2026-04-08) [NEW]
 /// ┬─ SUPP 6000.4.2f1  (2026-04-09)
 /// └─ SUPP 6000.4.3f1  (2026-04-15) [OK]
 /// ```
@@ -314,14 +324,14 @@ fn format_suggested_version(releases: &Releases) -> String {
 /// ```
 /// Available releases
 /// ...
-/// ┬─ BETA 6000.0.0b11 (2024-03-13) - https://unity.com/releases/editor/beta/6000.0.0b11#notes
-/// ├─ BETA 6000.0.0b12 (2024-03-19) - https://unity.com/releases/editor/beta/6000.0.0b12#notes
-/// ├─ BETA 6000.0.0b13 (2024-03-27) - https://unity.com/releases/editor/beta/6000.0.0b13#notes
-/// ├─ BETA 6000.0.0b15 (2024-04-13) - https://unity.com/releases/editor/beta/6000.0.0b15#notes
-/// ├─ BETA 6000.0.0b16 (2024-04-19) - https://unity.com/releases/editor/beta/6000.0.0b16#notes
-/// ├─ TECH 6000.0.0f1  (2024-04-29) - https://unity.com/releases/editor/whats-new/6000.0.0#notes
-/// ├─ TECH 6000.0.1f1  (2024-05-08) - https://unity.com/releases/editor/whats-new/6000.0.1#notes
-/// ├─ TECH 6000.0.2f1  (2024-05-14) - https://unity.com/releases/editor/whats-new/6000.0.2#notes
+/// ┬─ BETA 6000.0.0b11 (2024-03-13)
+/// ├─ BETA 6000.0.0b12 (2024-03-19)
+/// ├─ BETA 6000.0.0b13 (2024-03-27)
+/// ├─ BETA 6000.0.0b15 (2024-04-13)
+/// ├─ BETA 6000.0.0b16 (2024-04-19)
+/// ├─ TECH 6000.0.0f1  (2024-04-29)
+/// ├─ TECH 6000.0.1f1  (2024-05-08)
+/// ├─ TECH 6000.0.2f1  (2024-05-14)
 /// ...
 /// ```
 fn display_available_versions(
@@ -363,8 +373,6 @@ fn display_available_versions(
 
         let issue = release.issue();
 
-        let description = format_release_description(info, Some(release));
-        let mark = issue.mark();
         let tone = issue.tone_or(if is_installed {
             Tone::Success
         } else {
@@ -372,8 +380,19 @@ fn display_available_versions(
         });
         let installed_suffix = if is_installed { " > installed" } else { "" };
         let line = format!(
-            "{stream} {vs:<version_col_width$} ({release_date}) {mark} {description}{installed_suffix}",
-            vs = version.tone(tone),
+            "{stream} {vs} ({release_date}){mk}{rn}{tag}{installed_suffix}",
+            vs = NotesLinkedVersion {
+                version,
+                tone,
+                width: version_col_width
+            },
+            mk = if issue.has_issue() {
+                format!(" {}", issue.mark())
+            } else {
+                String::new()
+            },
+            rn = NotesUrl(version),
+            tag = issue.issue_tag(),
         );
 
         report.paragraph(format_args!(
@@ -454,6 +473,58 @@ enum VersionType<'a> {
     NoReleaseInfo,
 }
 
+/// A version padded to a column width, linked to its release notes where links are shown.
+struct NotesLinkedVersion {
+    version: Version,
+    tone: Tone,
+    width: usize,
+}
+
+impl Display for NotesLinkedVersion {
+    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+        let text = self.version.tone(self.tone);
+        if links_enabled() {
+            write!(f, "{}", text.link(release_notes_url(self.version)))?;
+        } else {
+            write!(f, "{text}")?;
+        }
+        let pad = self.width.saturating_sub(self.version.format_len());
+        write!(f, "{:pad$}", "")
+    }
+}
+
+/// The release notes URL after a bullet, for output without links, where
+/// [`NotesLinkedVersion`] cannot link the version; nothing otherwise.
+struct NotesUrl(Version);
+
+impl Display for NotesUrl {
+    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+        if links_enabled() {
+            Ok(())
+        } else {
+            write!(
+                f,
+                " {} {}",
+                Mark::Bullet,
+                release_notes_url(self.0).tone(Tone::Link)
+            )
+        }
+    }
+}
+
+/// The platforms an installed editor can build for, after its architecture if that is not the
+/// computer's own.
+struct Platforms<'a>(&'a EditorModules);
+
+impl Display for Platforms<'_> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+        if let Some(arch) = self.0.foreign_architecture {
+            write!(f, "{} ", format_args!("{arch} editor:").tone(Tone::Muted))?;
+        }
+        write!(f, "{}", self.0.platforms.iter().format(", "))
+    }
+}
+
 /// Formats a tree branch marker with stream-aware dash padding.
 struct BranchPrefix<'a>(&'a str, ReleaseStream);
 impl Display for BranchPrefix<'_> {
@@ -511,16 +582,6 @@ where
     Vec1::try_from(infos).ok()
 }
 
-fn format_release_description(info: &VersionInfo, release: Option<&ReleaseData>) -> String {
-    let issue = release.map_or(ReleaseIssue::NoIssue, ReleaseData::issue);
-
-    format!(
-        "{}{}",
-        release_notes_url(info.version).tone(Tone::Link),
-        issue.issue_tag()
-    )
-}
-
 /// Returns the release date, or dashes of the same width if the release is not known.
 fn format_release_date(release: Option<&ReleaseData>) -> String {
     release.map_or_else(
@@ -539,6 +600,7 @@ fn format_installed_release_line(
     release: Option<&ReleaseData>,
     version_col_width: usize,
     is_suggested: bool,
+    modules: &EditorModules,
 ) -> FormattedReleaseLine {
     let stream = release.map_or(ReleaseStream::Other, |rd| rd.stream);
     let issue = release.map_or(ReleaseIssue::NoIssue, ReleaseData::issue);
@@ -546,11 +608,17 @@ fn format_installed_release_line(
     FormattedReleaseLine {
         stream,
         content: format!(
-            "{stream} {vs:<version_col_width$} ({rd}) {mk} {description}",
-            vs = info.version.tone(issue.tone()),
+            "{stream} {vs} ({rd}) {mk} {pl}{rn}{tag}",
+            vs = NotesLinkedVersion {
+                version: info.version,
+                tone: issue.tone(),
+                width: version_col_width
+            },
             rd = format_release_date(release),
             mk = issue.mark(),
-            description = format_release_description(info, release),
+            pl = Platforms(modules),
+            rn = NotesUrl(info.version),
+            tag = issue.issue_tag(),
         )
         .bold_if(is_suggested)
         .to_string(),
@@ -595,11 +663,16 @@ fn format_update_release_line(
             )
         }
         VersionType::UpdateToLatest(release_info) => {
+            let issue = release_info.issue();
             format!(
-                "{stream} {vs:<version_col_width$} ({release_date}){mk} {rd}",
-                vs = version.tone(issue.tone_or(Tag::New.tone())),
+                "{stream} {vs} ({release_date}){mk}{rn}",
+                vs = NotesLinkedVersion {
+                    version,
+                    tone: issue.tone_or(Tag::New.tone()),
+                    width: version_col_width
+                },
                 mk = issue.issue_tag_or(Tag::New),
-                rd = format_release_description(info, Some(release_info)),
+                rn = NotesUrl(version),
             )
         }
         VersionType::NoReleaseInfo => {

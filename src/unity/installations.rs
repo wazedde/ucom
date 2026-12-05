@@ -161,6 +161,11 @@ impl Installations {
         Ok(version)
     }
 
+    /// The folder of the installed editor of `version`.
+    pub fn editor_dir(&self, version: Version) -> PathBuf {
+        editor_dir_in(&self.install_dir, version)
+    }
+
     /// Returns the parent directory of the editor installations.
     fn editor_parent_dir() -> anyhow::Result<&'static Path> {
         // The error is kept as text, since `anyhow::Error` cannot be shared from a static.
@@ -221,18 +226,20 @@ impl Installations {
     }
 }
 
+/// The folder of the editor of `version` in the parent directory of the installations.
+fn editor_dir_in(parent_dir: &Path, version: Version) -> PathBuf {
+    parent_dir.join(version.to_string())
+}
+
 impl Version {
     /// Returns true if the editor is installed.
     pub fn is_editor_installed(self) -> anyhow::Result<bool> {
-        Ok(Installations::editor_parent_dir()?
-            .join(self.to_string())
-            .exists())
+        Ok(editor_dir_in(Installations::editor_parent_dir()?, self).exists())
     }
 
     /// Returns the path to the editor executable.
     pub fn editor_executable_path(self) -> anyhow::Result<PathBuf> {
-        let exe_path = Installations::editor_parent_dir()?
-            .join(self.to_string())
+        let exe_path = editor_dir_in(Installations::editor_parent_dir()?, self)
             .join(platform::UNITY_EDITOR_EXE);
 
         if exe_path.exists() {

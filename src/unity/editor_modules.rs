@@ -1,0 +1,407 @@
+//! What an installed editor can build for: the platform modules Unity Hub installed with it,
+//! and the editor's processor architecture.
+
+use std::fmt::{self, Display, Formatter};
+use std::fs;
+use std::path::Path;
+
+use itertools::Itertools;
+use serde::Deserialize;
+
+/// The platforms an installed editor can build for and the processor it runs on.
+pub struct EditorModules {
+    /// The platforms, sorted by name without regard to case. Includes the platform the editor
+    /// runs on, which comes with the editor.
+    pub platforms: Vec<PlatformSupport>,
+    /// The editor's processor architecture as Unity Hub names it, such as `Intel`, when it is
+    /// not the one ucom runs on, as for an Intel editor under Rosetta on Apple silicon.
+    pub foreign_architecture: Option<&'static str>,
+}
+
+/// A platform an editor can build for, with the scripting backends it can use for the platforms
+/// where they are separate modules.
+#[derive(Debug, PartialEq, Eq)]
+pub struct PlatformSupport {
+    /// The name as Unity Hub shows it, such as `Android` or `Web`.
+    pub name: String,
+    /// The installed backends of a desktop platform, where Mono and IL2CPP are separate
+    /// modules; empty for the others, which come with the backends they can use.
+    pub backends: Vec<Backend>,
+}
+
+/// A scripting backend that is a module of its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Backend {
+    Mono,
+    Il2Cpp,
+}
+
+impl Display for Backend {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Mono => "Mono",
+            Self::Il2Cpp => "IL2CPP",
+        })
+    }
+}
+
+impl Display for PlatformSupport {
+    /// The name, then the backends in brackets, such as `macOS (Mono, IL2CPP)`.
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.name)?;
+        if !self.backends.is_empty() {
+            write!(f, " ({})", self.backends.iter().format(", "))?;
+        }
+        Ok(())
+    }
+}
+
+impl EditorModules {
+    /// Reads what the editor in `editor_dir` (the folder of one version) can build for: the
+    /// modules Unity Hub's `modules.json` marks as installed, and the player folders in
+    /// `PlaybackEngines`, which also cover an editor or module Hub did not install.
+    pub fn read(editor_dir: &Path) -> Self {
+        let mut installed = read_hub_modules(editor_dir)
+            .map(|modules| hub_platforms(&modules))
+            .unwrap_or_default();
+        installed.extend(playback_engine_platforms(editor_dir));
+        Self {
+            platforms: merge_with_host(installed),
+            foreign_architecture: read_architecture(editor_dir),
+        }
+    }
+}
+
+/// A platform, and the backend if the module adds one.
+type ModulePlatform = (String, Option<Backend>);
+
+/// A platform ucom knows by its Unity Hub module and its player folder.
+struct KnownPlatform {
+    /// The module id; for a desktop platform, the start of its backend modules' ids, such as
+    /// `mac` for `mac-mono` and `mac-il2cpp`.
+    module: &'static str,
+    /// The player folder in `PlaybackEngines`.
+    engine: &'static str,
+    /// The name as Unity Hub shows it.
+    name: &'static str,
+    /// Whether Mono and IL2CPP are separate modules.
+    desktop: bool,
+}
+
+const KNOWN_PLATFORMS: [KnownPlatform; 9] = [
+    KnownPlatform {
+        module: "android",
+        engine: "AndroidPlayer",
+        name: "Android",
+        desktop: false,
+    },
+    KnownPlatform {
+        module: "ios",
+        engine: "iOSSupport",
+        name: "iOS",
+        desktop: false,
+    },
+    KnownPlatform {
+        module: "appletv",
+        engine: "AppleTVSupport",
+        name: "tvOS",
+        desktop: false,
+    },
+    KnownPlatform {
+        module: "visionos",
+        engine: "VisionOSPlayer",
+        name: "visionOS",
+        desktop: false,
+    },
+    KnownPlatform {
+        module: "webgl",
+        engine: "WebGLSupport",
+        name: "Web",
+        desktop: false,
+    },
+    KnownPlatform {
+        module: "universal-windows-platform",
+        engine: "MetroSupport",
+        name: "UWP",
+        desktop: false,
+    },
+    KnownPlatform {
+        module: "windows",
+        engine: "WindowsStandaloneSupport",
+        name: "Windows",
+        desktop: true,
+    },
+    KnownPlatform {
+        module: "mac",
+        engine: "MacStandaloneSupport",
+        name: "macOS",
+        desktop: true,
+    },
+    KnownPlatform {
+        module: "linux",
+        engine: "LinuxStandaloneSupport",
+        name: "Linux",
+        desktop: true,
+    },
+];
+
+/// The backend in a module id or player variation name, such as `mac-il2cpp`.
+fn backend_in(name: &str) -> Option<Backend> {
+    if name.contains("il2cpp") {
+        Some(Backend::Il2Cpp)
+    } else if name.contains("mono") {
+        Some(Backend::Mono)
+    } else {
+        None
+    }
+}
+
+/// A module in Unity Hub's `modules.json`, as far as ucom reads it.
+#[derive(Deserialize)]
+struct HubModule {
+    id: String,
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    category: String,
+    /// Set by Unity Hub for the modules that are installed.
+    #[serde(default)]
+    selected: bool,
+    /// The module this one is part of, such as Android for the Android SDK.
+    #[serde(default)]
+    parent: Option<String>,
+}
+
+fn read_hub_modules(editor_dir: &Path) -> Option<Vec<HubModule>> {
+    let json = fs::read_to_string(editor_dir.join("modules.json")).ok()?;
+    serde_json::from_str(&json).ok()
+}
+
+/// The platforms of the installed top-level platform modules. Dedicated server modules are left
+/// out: they build servers, not players.
+fn hub_platforms(modules: &[HubModule]) -> Vec<ModulePlatform> {
+    modules
+        .iter()
+        .filter(|m| m.selected && m.parent.as_deref().is_none_or(str::is_empty))
+        .filter(|m| !m.id.ends_with("-server"))
+        .filter_map(|m| match platform_of_module(&m.id) {
+            Some(platform) => Some((platform.name.to_owned(), backend_in(&m.id))),
+            // A platform module ucom does not know: its name without "Build Support".
+            None if m.category == "Platforms" => Some((short_module_name(&m.name), None)),
+            None => None,
+        })
+        .collect()
+}
+
+/// The platform of a module id.
+fn platform_of_module(id: &str) -> Option<&'static KnownPlatform> {
+    KNOWN_PLATFORMS.iter().find(|p| {
+        if p.desktop {
+            id.strip_prefix(p.module)
+                .is_some_and(|rest| rest.starts_with('-'))
+        } else {
+            id == p.module
+        }
+    })
+}
+
+/// A module name without " Build Support" and what follows, such as the scripting backend.
+fn short_module_name(name: &str) -> String {
+    name.split_once(" Build Support")
+        .map_or(name, |(platform, _)| platform)
+        .trim()
+        .to_owned()
+}
+
+/// The platforms of the player folders in the editor's `PlaybackEngines` folders. A desktop
+/// platform counts once it has a player for a backend: its folder can also hold only dedicated
+/// server players.
+fn playback_engine_platforms(editor_dir: &Path) -> Vec<ModulePlatform> {
+    const ENGINE_DIRS: [&str; 3] = [
+        "PlaybackEngines",
+        "Unity.app/Contents/PlaybackEngines",
+        "Editor/Data/PlaybackEngines",
+    ];
+    let mut platforms = Vec::new();
+    let engines = ENGINE_DIRS
+        .iter()
+        .filter_map(|dir| fs::read_dir(editor_dir.join(dir)).ok())
+        .flatten()
+        .flatten();
+    for engine in engines {
+        let dir_name = engine.file_name();
+        let Some(platform) = KNOWN_PLATFORMS.iter().find(|p| dir_name == p.engine) else {
+            continue;
+        };
+        if !platform.desktop {
+            platforms.push((platform.name.to_owned(), None));
+            continue;
+        }
+        platforms.extend(
+            variation_backends(&engine.path()).map(|b| (platform.name.to_owned(), Some(b))),
+        );
+    }
+    platforms
+}
+
+/// The backends of the players in a desktop player folder, from the names of its `Variations`
+/// folders, leaving out dedicated server players.
+fn variation_backends(engine: &Path) -> impl Iterator<Item = Backend> {
+    fs::read_dir(engine.join("Variations"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|variation| {
+            let name = variation.file_name().to_string_lossy().to_lowercase();
+            if name.contains("server") {
+                None
+            } else {
+                backend_in(&name)
+            }
+        })
+}
+
+/// The platform the editor runs on, which comes with the editor and its Mono backend. It is listed
+/// without checking its player folder; a broken install is not detected here.
+const HOST_PLATFORM: &str = if cfg!(target_os = "macos") {
+    "macOS"
+} else if cfg!(target_os = "windows") {
+    "Windows"
+} else {
+    "Linux"
+};
+
+/// Adds the platform the editor runs on, and merges the modules of each platform into one
+/// entry, sorted by name without regard to case.
+fn merge_with_host(mut platforms: Vec<ModulePlatform>) -> Vec<PlatformSupport> {
+    platforms.push((HOST_PLATFORM.to_owned(), Some(Backend::Mono)));
+    platforms
+        .into_iter()
+        .into_group_map()
+        .into_iter()
+        .map(|(name, backends)| PlatformSupport {
+            name,
+            backends: backends.into_iter().flatten().sorted().dedup().collect(),
+        })
+        .sorted_by_cached_key(|p| p.name.to_lowercase())
+        .collect()
+}
+
+/// The part of Unity Hub's `metadata.hub.json` that ucom reads.
+#[derive(Deserialize)]
+struct HubMetadata {
+    architecture: Option<String>,
+}
+
+/// The editor's architecture from Unity Hub's metadata, if it is not the one ucom runs on.
+fn read_architecture(editor_dir: &Path) -> Option<&'static str> {
+    let json = fs::read_to_string(editor_dir.join("metadata.hub.json")).ok()?;
+    let metadata: HubMetadata = serde_json::from_str(&json).ok()?;
+    foreign_architecture(metadata.architecture.as_deref()?, std::env::consts::ARCH)
+}
+
+/// The name of `architecture` (as Unity Hub writes it) if it is not `host` (as Rust names it).
+fn foreign_architecture(architecture: &str, host: &str) -> Option<&'static str> {
+    let (name, rust_name) = match architecture {
+        "x86_64" => ("Intel", "x86_64"),
+        "arm64" => ("Arm", "aarch64"),
+        _ => return None,
+    };
+    (rust_name != host).then_some(name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::utils::test_util::TempDir;
+
+    /// The platforms of the editor in `editor_dir` as text, without the host platform, which
+    /// depends on the computer the tests run on.
+    fn platforms(editor_dir: &Path) -> Vec<String> {
+        EditorModules::read(editor_dir)
+            .platforms
+            .iter()
+            .filter(|p| p.name != HOST_PLATFORM)
+            .map(ToString::to_string)
+            .collect()
+    }
+
+    #[test]
+    fn hub_modules_give_one_entry_per_platform_with_its_backends() {
+        let dir = TempDir::new("hub-modules");
+        fs::write(
+            dir.path().join("modules.json"),
+            r#"[
+                {"id": "android", "name": "Android Build Support", "category": "Platforms", "selected": true},
+                {"id": "android-open-jdk", "name": "OpenJDK", "category": "Platforms", "selected": true, "parent": "android"},
+                {"id": "ios", "name": "iOS Build Support", "category": "Platforms", "selected": false},
+                {"id": "webgl", "name": "Web Build Support", "category": "Platforms", "selected": true},
+                {"id": "unknown-il2cpp", "name": "NewOS Build Support (IL2CPP)", "category": "Platforms", "selected": true},
+                {"id": "linux-il2cpp", "name": "Linux Build Support (IL2CPP)", "category": "Platforms", "selected": true},
+                {"id": "linux-mono", "name": "Linux Build Support (Mono)", "category": "Platforms", "selected": true},
+                {"id": "windows-il2cpp", "name": "Windows Build Support (IL2CPP)", "category": "Platforms", "selected": true},
+                {"id": "windows-server", "name": "Windows Dedicated Server Build Support", "category": "Platforms", "selected": true},
+                {"id": "mac-server", "name": "Mac Dedicated Server Build Support", "category": "Platforms", "selected": true},
+                {"id": "documentation", "name": "Documentation", "category": "Documentation", "selected": true}
+            ]"#,
+        )
+        .unwrap();
+
+        let mut expected = vec![
+            "Android",
+            "Linux (Mono, IL2CPP)",
+            "NewOS",
+            "Web",
+            "Windows (IL2CPP)",
+        ];
+        // The host platform's entry is left out, also when a module adds to it.
+        expected.retain(|p| !p.starts_with(HOST_PLATFORM));
+        assert_eq!(platforms(dir.path()), expected);
+    }
+
+    #[test]
+    fn the_host_platform_comes_with_mono() {
+        let dir = TempDir::new("no-modules");
+        let modules = EditorModules::read(dir.path());
+        assert_eq!(
+            modules.platforms,
+            [PlatformSupport {
+                name: HOST_PLATFORM.to_owned(),
+                backends: vec![Backend::Mono],
+            }]
+        );
+    }
+
+    #[test]
+    fn the_player_folders_add_to_the_hub_modules() {
+        let dir = TempDir::new("playback-engines");
+        fs::write(
+            dir.path().join("modules.json"),
+            r#"[{"id": "webgl", "name": "Web Build Support", "category": "Platforms", "selected": true}]"#,
+        )
+        .unwrap();
+        let engines = dir.path().join("PlaybackEngines");
+        for engine in [
+            "AndroidPlayer/Variations/il2cpp",
+            "iOSSupport",
+            "LinuxStandaloneSupport/Variations/linux64_player_development_il2cpp",
+            "WindowsStandaloneSupport/Variations/win64_server_development_mono",
+            "SomethingElse",
+        ] {
+            fs::create_dir_all(engines.join(engine)).unwrap();
+        }
+
+        // Windows has only a dedicated server player, so it is not listed.
+        let mut expected = vec!["Android", "iOS", "Linux (IL2CPP)", "Web"];
+        expected.retain(|p| !p.starts_with(HOST_PLATFORM));
+        assert_eq!(platforms(dir.path()), expected);
+    }
+
+    #[test]
+    fn only_a_foreign_architecture_is_named() {
+        assert_eq!(foreign_architecture("x86_64", "aarch64"), Some("Intel"));
+        assert_eq!(foreign_architecture("arm64", "aarch64"), None);
+        assert_eq!(foreign_architecture("arm64", "x86_64"), Some("Arm"));
+        assert_eq!(foreign_architecture("riscv", "x86_64"), None);
+    }
+}
