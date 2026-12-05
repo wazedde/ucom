@@ -24,7 +24,7 @@ namespace Ucom
     public static class UnityBuilder
     {
         /// <summary>Script version; ucom refuses to build with older copies (BUILDER_SCRIPT_VERSION in commands/builder_script.rs).</summary>
-        public const int ScriptVersion = 3;
+        public const int ScriptVersion = 1;
 
         // Command line arguments that ucom passes to Build().
         private const string BuildOutputArg = "--ucom-build-output"; // The output directory.
@@ -56,7 +56,7 @@ namespace Ucom
         public static void Build()
         {
             var args = Environment.GetCommandLineArgs();
-            var result = new ResultFile { original_platform = EditorUserBuildSettings.activeBuildTarget.ToString() };
+            var result = new ResultFile();
             var builderLines = new StringBuilder();
             BuildAndLog(result, builderLines, () => BuildFromArgs(args, result, builderLines));
 
@@ -83,9 +83,9 @@ namespace Ucom
                 Fail($"Invalid build target: {BuildTargetArg} {targetValue}");
             else if (target != active)
                 // ucom starts Unity with the requested build target, but that fails if it is not installed.
-                Fail(BuildPipeline.IsBuildTargetSupported(BuildPipeline.GetBuildTargetGroup(target), target)
+                Fail(IsTargetInstalled(target)
                     ? $"Build target '{target}' does not match active build target '{active}'"
-                    : $"Build target '{target}' is not supported or installed.");
+                    : NotInstalledMessage(target));
 
             var options = BuildOptions.None;
             if (args.TryGetArgValue(BuildOptionsArg, out var optionsValue))
@@ -240,6 +240,12 @@ namespace Ucom
         }
 
         /// <summary>Writes a file that ucom reads as JSON, through a temporary file, so ucom never reads half of it.</summary>
+        /// <summary>True if the editor can build for the target: its platform support is installed.</summary>
+        internal static bool IsTargetInstalled(BuildTarget target) =>
+            BuildPipeline.IsBuildTargetSupported(BuildPipeline.GetBuildTargetGroup(target), target);
+
+        internal static string NotInstalledMessage(BuildTarget target) => $"Build target '{target}' is not supported or installed.";
+
         internal static void WriteJsonFile(object value, string path)
         {
             try
@@ -444,6 +450,13 @@ namespace Ucom
         // Command files that are answered but could not be deleted; skipped from then on.
         private static readonly HashSet<string> RejectedCommandFiles = new();
 
+        // Commands whose platform this domain has switched, by uuid, with the time of the switch.
+        // The domain reload that follows the switch clears it.
+        private static readonly Dictionary<string, double> SwitchedAt = new();
+
+        // How long a command waits after a switch for compilation and the domain reload to begin.
+        private const double SwitchSettleSeconds = 5.0;
+
         static EditorCommandWatcher()
         {
             Directory.CreateDirectory(CommandDir);
@@ -467,8 +480,9 @@ namespace Ucom
                 Debug.LogError($"[Ucom] Failed to initialize command watcher: {e.Message}");
             }
 
-            // Commands written before the editor loaded, then leftovers from earlier runs.
-            CheckForCommands();
+            // Commands written before the editor loaded, or waiting for a domain reload (compilation, a platform
+            // switch). Not here: a build during [InitializeOnLoad] runs while the domain is still loading.
+            EditorApplication.delayCall += CheckForCommands;
             CleanupOldFiles();
 
             // Polling also picks up commands while Unity is in the background.
@@ -575,25 +589,34 @@ namespace Ucom
                 // Removed rather than tried again: it would fail on every poll,
                 // and ucom would wait for a result that never comes.
                 Debug.LogError($"[Ucom] Invalid command file {commandFilePath}: {parseError}");
-                if (!TryDeleteFile(commandFilePath))
-                    RejectedCommandFiles.Add(commandFilePath);
-
-                var uuid = UuidFromCommandFileName(commandFilePath);
-                if (uuid != null)
-                    WriteErrorResult(uuid, "INTERNAL_ERROR", $"The editor could not read the build command: {parseError}");
+                RejectCommand(commandFilePath,
+                    UuidFromCommandFileName(commandFilePath),
+                    $"The editor could not read the build command: {parseError}");
                 return;
             }
 
             // A command that waits stays on disk and is tried again on the next poll. Keeping it in
-            // memory instead would lose it in the domain reload that follows compilation.
-            if (command.command == "build" && MustWait(command))
+            // memory instead would lose it in the domain reload that follows compilation or a platform switch.
+            // MustWait may switch platform, so it is guarded as the build is: ucom waits for a result.
+            bool mustWait;
+            try
+            {
+                mustWait = command.command == "build" && MustWait(command);
+            }
+            catch (Exception e)
+            {
+                Debug.LogException(e);
+                RejectCommand(commandFilePath, command.uuid, $"Unexpected error while preparing the build command: {e.Message}");
+                return;
+            }
+
+            if (mustWait)
                 return;
 
             // Removed before it runs, so it runs only once: a file that stays would run on every poll.
             if (!TryDeleteFile(commandFilePath))
             {
-                RejectedCommandFiles.Add(commandFilePath);
-                WriteErrorResult(command.uuid, "INTERNAL_ERROR", $"The editor could not remove the command file {commandFilePath}.");
+                RejectCommand(commandFilePath, command.uuid, $"The editor could not remove the command file {commandFilePath}.");
                 return;
             }
 
@@ -603,7 +626,7 @@ namespace Ucom
                 WriteErrorResult(command.uuid, "UNKNOWN_COMMAND", $"Unknown command: {command.command}");
         }
 
-        /// <summary>True if the command has to wait for play mode to exit or compilation to end.</summary>
+        /// <summary>True if the command has to wait for play mode to exit, compilation to end or a platform switch.</summary>
         private static bool MustWait(CommandFile cmd)
         {
             if (EditorApplication.isPlaying && cmd.force_play_mode_exit)
@@ -613,7 +636,40 @@ namespace Ucom
                 return true;
             }
 
-            return EditorApplication.isCompiling && cmd.wait_for_compilation;
+            if (EditorApplication.isCompiling && cmd.wait_for_compilation)
+                return true;
+
+            return cmd.force_platform_switch && SwitchingPlatform(cmd);
+        }
+
+        /// <summary>Switches to the command's platform if needed; true while the build has to wait for the switch.</summary>
+        /// <remarks>
+        /// The build runs on a later poll, after the domain reload that follows the switch. In the same call as the
+        /// switch, the build would run editor code (build callbacks, the UcomPreProcessBuild method) compiled for the
+        /// old platform, and Unity would not reload the domain afterwards either. A switch that cannot be made is
+        /// left to ValidateAndBuild, which reports it.
+        /// </remarks>
+        private static bool SwitchingPlatform(CommandFile cmd)
+        {
+            if (SwitchedAt.TryGetValue(cmd.uuid, out var switchedAt))
+                return EditorApplication.isCompiling
+                       || EditorApplication.timeSinceStartup - switchedAt < SwitchSettleSeconds;
+
+            if (EditorApplication.isPlaying || EditorApplication.isCompiling
+                || !Enum.TryParse(cmd.platform, out BuildTarget target)
+                || target == EditorUserBuildSettings.activeBuildTarget)
+                return false;
+
+            if (!UnityBuilder.IsTargetInstalled(target))
+                return false;
+
+            // Before the switch, so that ucom shows it and the build log includes it.
+            StartBuildLog(cmd, out _, out _);
+            if (!EditorUserBuildSettings.SwitchActiveBuildTarget(BuildPipeline.GetBuildTargetGroup(target), target))
+                return false;
+
+            SwitchedAt[cmd.uuid] = EditorApplication.timeSinceStartup;
+            return true;
         }
 
         private static void ProcessBuildCommand(CommandFile cmd)
@@ -664,25 +720,27 @@ namespace Ucom
                 return;
             }
 
+            // With --force, MustWait has switched already, so the switch failed.
+            if (target != active)
+            {
+                WriteErrorResult(cmd.uuid,
+                    "PLATFORM_SWITCH_FAILED",
+                    UnityBuilder.IsTargetInstalled(target)
+                        ? $"Failed to switch from {active} to {target}. This may happen if the user cancelled the operation."
+                        : UnityBuilder.NotInstalledMessage(target));
+                return;
+            }
+
             ExecuteBuild(cmd, target);
         }
 
         private static void ExecuteBuild(CommandFile cmd, BuildTarget target)
         {
-            // Everything the editor logs from here on (platform switch, compilation, build)
-            // is copied to the log file that ucom asked for.
-            var hasConsoleLog = TryGetConsoleLogEnd(out var consoleLogPath, out var logStart);
+            // Everything the editor logs from where StartBuildLog noted it (before a platform switch, if there
+            // was one) is copied to the log file that ucom asked for.
+            var hasConsoleLog = StartBuildLog(cmd, out var consoleLogPath, out var logStart);
 
-            // Tells ucom that the build has started, and where it can follow the editor's log meanwhile.
-            UnityBuilder.WriteJsonFile(new StartedFile { uuid = cmd.uuid, editor_log_path = consoleLogPath, log_start = logStart },
-                Path.Combine(ResultDir, $"{CommandFilePrefix}{cmd.uuid}{StartedFileSuffix}"));
-
-            var result = new ResultFile
-            {
-                uuid = cmd.uuid,
-                original_platform = EditorUserBuildSettings.activeBuildTarget.ToString(),
-                editor_log_path = consoleLogPath
-            };
+            var result = new ResultFile { uuid = cmd.uuid, editor_log_path = consoleLogPath };
 
             // The "[Builder]" lines are appended to the log file directly instead of being read back
             // from the editor log: the editor may write error-level messages to its log only after
@@ -690,7 +748,7 @@ namespace Ucom
             var builderLines = new StringBuilder();
             try
             {
-                SwitchPlatformAndBuild(cmd, target, result, builderLines);
+                Build(cmd, target, result, builderLines);
             }
             catch (Exception e)
             {
@@ -707,27 +765,10 @@ namespace Ucom
             WriteResult(result);
         }
 
-        /// <summary>Switches the platform if needed and builds, filling in <paramref name="result"/>.</summary>
+        /// <summary>Builds for the active platform, filling in <paramref name="result"/>.</summary>
         /// <param name="builderLines">Receives the "[Builder]" lines for the log: errors and the build report.</param>
-        private static void SwitchPlatformAndBuild(CommandFile cmd,
-            BuildTarget target,
-            ResultFile result,
-            StringBuilder builderLines)
+        private static void Build(CommandFile cmd, BuildTarget target, ResultFile result, StringBuilder builderLines)
         {
-            if (target != EditorUserBuildSettings.activeBuildTarget)
-            {
-                var switchStart = EditorApplication.timeSinceStartup;
-                if (!TrySwitchPlatform(target, out var switchError))
-                {
-                    UnityBuilder.SetFailed(result, builderLines, "PLATFORM_SWITCH_FAILED", switchError);
-                    return;
-                }
-
-                result.platform_switched = true;
-                result.switched_to = target.ToString();
-                result.platform_switch_time_seconds = (float)(EditorApplication.timeSinceStartup - switchStart);
-            }
-
             if (!UnityBuilder.TryGetBuildLocationPath(cmd.output_path, Application.productName, target, out var path))
             {
                 UnityBuilder.SetFailed(result, builderLines, "BUILD_FAILED", $"Build target '{target}' is not supported for building.");
@@ -746,18 +787,33 @@ namespace Ucom
                 builderLines);
         }
 
-        private static bool TrySwitchPlatform(BuildTarget target, out string error)
+        /// <summary>Notes where the command's part of the editor log starts, and tells ucom (the started file).</summary>
+        /// <remarks>
+        /// Done once per command: before a platform switch, if there is one; the build after the domain reload reads
+        /// the started file back, so that ucom's progress and the build log include the switch.
+        /// </remarks>
+        /// <returns><c>false</c> if the editor writes no log file.</returns>
+        private static bool StartBuildLog(CommandFile cmd, out string logPath, out long logStart)
         {
-            var group = BuildPipeline.GetBuildTargetGroup(target);
-            if (!BuildPipeline.IsBuildTargetSupported(group, target))
-                error = $"Build target '{target}' is not supported or installed.";
-            else if (!EditorUserBuildSettings.SwitchActiveBuildTarget(group, target))
-                error = $"Failed to switch from {EditorUserBuildSettings.activeBuildTarget} to {target}. "
-                        + "This may happen if the user cancelled the operation.";
-            else
-                error = null;
+            var startedPath = Path.Combine(ResultDir, $"{CommandFilePrefix}{cmd.uuid}{StartedFileSuffix}");
+            try
+            {
+                if (File.Exists(startedPath))
+                {
+                    var started = JsonUtility.FromJson<StartedFile>(File.ReadAllText(startedPath));
+                    logPath = started.editor_log_path;
+                    logStart = started.log_start;
+                    return !string.IsNullOrEmpty(logPath);
+                }
+            }
+            catch (Exception e)
+            {
+                Debug.LogWarning($"[Ucom] Cannot read {startedPath}, starting the build log anew: {e.Message}");
+            }
 
-            return error == null;
+            var hasLog = TryGetConsoleLogEnd(out logPath, out logStart);
+            UnityBuilder.WriteJsonFile(new StartedFile { uuid = cmd.uuid, editor_log_path = logPath, log_start = logStart }, startedPath);
+            return hasLog;
         }
 
         /// <summary>Gets the path and current length of the log file the editor writes to.</summary>
@@ -824,6 +880,16 @@ namespace Ucom
             return Guid.TryParse(uuid, out _) ? uuid : null;
         }
 
+        /// <summary>Removes a command file that will not run, and answers it, so that ucom stops waiting.</summary>
+        /// <remarks>A file that cannot be removed is skipped from then on; without a uuid there is no one to answer.</remarks>
+        private static void RejectCommand(string commandFilePath, string uuid, string message)
+        {
+            if (!TryDeleteFile(commandFilePath))
+                RejectedCommandFiles.Add(commandFilePath);
+            if (uuid != null)
+                WriteErrorResult(uuid, "INTERNAL_ERROR", message);
+        }
+
         private static bool TryDeleteFile(string path)
         {
             try
@@ -882,11 +948,7 @@ namespace Ucom
         public string status;
         public string message;
         public string error_code;
-        public bool platform_switched;
-        public string original_platform;
-        public string switched_to;
         public float build_time_seconds;
-        public float platform_switch_time_seconds;
         public string output_path;
         public string build_result;
         public string platform;

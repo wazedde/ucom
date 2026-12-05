@@ -21,10 +21,8 @@ const MIN_BUILDER_VERSION: (Major, Minor) = (2021, 3);
 /// does not do; comment or formatting changes need no new version. ucom refuses to build with an
 /// older installed script.
 ///
-/// - 1: scripts without a `ScriptVersion` (everything before version 2).
-/// - 2: atomic result files, `wait_for_compilation` and `pre_build_args`.
-/// - 3: a result file for builds in a new Unity process (`--ucom-result-file`).
-pub const BUILDER_SCRIPT_VERSION: u32 = 3;
+/// Scripts without a `ScriptVersion` count as version 0, so they are refused.
+pub const BUILDER_SCRIPT_VERSION: u32 = 1;
 
 /// Returns an error if the builder scripts do not support the project's Unity version.
 pub fn ensure_builder_supports(unity_version: Version) -> anyhow::Result<()> {
@@ -47,7 +45,7 @@ pub fn persistent_builder_path(project: &ProjectPath) -> PathBuf {
 /// Returns the version of the builder script installed in the project, or `None` if there is none.
 pub fn installed_builder_version(project: &ProjectPath) -> Option<u32> {
     let script = fs::read_to_string(persistent_builder_path(project)).ok()?;
-    Some(script_version(&script).unwrap_or(1))
+    Some(script_version(&script).unwrap_or(0))
 }
 
 /// Reads the `ScriptVersion` constant from the text of a builder script.
@@ -146,6 +144,6 @@ mod tests {
 
         // Scripts from before the version constant.
         fs::write(&path, "public static class UnityBuilder { }").unwrap();
-        assert_eq!(installed_builder_version(&project), Some(1));
+        assert_eq!(installed_builder_version(&project), Some(0));
     }
 }

@@ -131,6 +131,39 @@ Not applicable when building via the open editor:
   and Unity cannot open the project a second time in batch mode), so ucom refuses them and builds nothing
 - Extra Unity arguments after `--` - Not supported over IPC; ucom prints a warning when they are set
 
+### What Happens in the Editor
+
+`UnityBuilder.cs` contains a command watcher that starts when the editor loads the project's scripts. `ucom build`
+writes a build command to `Temp/ucom-commands/`; the watcher checks for commands about once a second, also while Unity
+is in the background, and writes the result to `Temp/ucom-results/`. Both folders are in `Temp/`, so they are not
+part of the project and Unity removes them when it quits.
+
+The build itself runs as a build from the Build Settings window does: on the editor's main thread, with Unity's
+progress bar, for the scenes that are enabled in the Build Settings and with the project's Player Settings. The editor
+cannot be used until the build has finished. The build log (`--log-file`) is a copy of everything the editor logs
+for the build, so the Console and `Editor.log` show the build too.
+
+Before building, the watcher checks the editor's state. Without `--force`, a build is refused when the editor is in
+Play Mode, is compiling scripts, or is set to another platform. With `--force`, the watcher:
+
+1. Exits Play Mode, and waits until it has exited
+2. Waits until script compilation has finished
+3. Switches to the build's platform, and waits until the editor has recompiled and reloaded its scripts for it
+4. Runs the `[UcomPreProcessBuild]` method, then builds
+
+Because the build waits for the reload, build callbacks (`IPreprocessBuildWithReport` and the like) and the
+`[UcomPreProcessBuild]` method run with code compiled for the new platform, so `#if UNITY_ANDROID` and similar
+blocks behave as they do in a batch build. The editor stays on the new platform after the build.
+
+Good to know:
+
+- Builds run one at a time: a second `ucom build` waits until the editor has finished the first
+- Ctrl+C before the editor has started the build cancels it; a build that has started finishes in the editor
+- The watcher only runs once Unity has compiled `UnityBuilder.cs`. After `ucom add builder` (or `--force` to update
+  it), switch to Unity so it compiles the script; while the project has compile errors, Unity keeps running the
+  previously compiled scripts. Until the watcher runs, or while a dialog in the editor is waiting for an answer,
+  `ucom build` waits; it has no timeout, because builds can take a long time
+
 ## Build Options
 
 ### Platforms

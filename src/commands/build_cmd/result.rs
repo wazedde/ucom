@@ -129,19 +129,6 @@ pub(super) fn report_build_result(
     let succeeded = result.status == BuildStatus::Success;
     let shown = summary.map_or(&[][..], |s| &s.errors);
 
-    if succeeded && result.platform_switched {
-        print_status(
-            Tone::Info,
-            "Platform switched",
-            format_args!(
-                "{} → {} ({:.1}s)",
-                result.original_platform.as_deref().unwrap_or("Unknown"),
-                result.switched_to.as_deref().unwrap_or("Unknown"),
-                result.platform_switch_time_seconds
-            ),
-        );
-    }
-
     finish_build(plan, setup, start_time, succeeded, |tone| {
         // Only builds that ran have a report.
         if succeeded || result.build_result.is_some() {
@@ -155,14 +142,6 @@ pub(super) fn report_build_result(
     match result.status {
         BuildStatus::Success => Ok(()),
         BuildStatus::Unknown => Err(unknown_status_error(result)),
-        _ if result.error_code == Some(ErrorCode::PlatformSwitchFailed) => {
-            Err(build_error(result, log_file, shown).context(
-                "Platform switch failed. This may happen if:\n\
-                 - The target platform is not installed\n\
-                 - The user cancelled the operation\n\
-                 - Unity encountered an error during the switch",
-            ))
-        }
         _ => Err(build_error(result, log_file, shown)),
     }
 }
@@ -242,15 +221,7 @@ fn print_report(result: &BuildResult, tone: Tone, log_file: Option<&Path>) {
 pub(super) struct BuildResult {
     pub(super) status: BuildStatus,
     message: String,
-    #[serde(default, deserialize_with = "empty_string_as_none")]
-    error_code: Option<ErrorCode>,
-    platform_switched: bool,
-    #[serde(default, deserialize_with = "empty_string_as_none")]
-    original_platform: Option<String>,
-    #[serde(default, deserialize_with = "empty_string_as_none")]
-    switched_to: Option<String>,
     build_time_seconds: f32,
-    platform_switch_time_seconds: f32,
     output_path: String,
     #[serde(default, deserialize_with = "empty_string_as_none")]
     build_result: Option<String>,
@@ -282,24 +253,6 @@ pub(super) enum BuildStatus {
     Unknown,
 }
 
-/// Error codes written by `UnityBuilder.cs`.
-#[derive(Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
-#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
-enum ErrorCode {
-    InvalidArguments,
-    PlatformMismatch,
-    InPlayMode,
-    Compiling,
-    InvalidPlatform,
-    PlatformSwitchFailed,
-    BuildFailed,
-    UnknownCommand,
-    InternalError,
-    /// A code from a newer builder script.
-    #[serde(other)]
-    Unknown,
-}
-
 /// Deserializes an optional value from a string, treating `""` as `None`.
 ///
 /// Unity's `JsonUtility` writes unset string fields as empty strings instead of `null`.
@@ -326,9 +279,7 @@ pub(super) mod tests {
             "uuid": "1234",
             "status": "success",
             "message": "ok",
-            "platform_switched": false,
             "build_time_seconds": 1.0,
-            "platform_switch_time_seconds": 0.0,
             "output_path": "/tmp/out",
             "log_written": false,
         })
@@ -339,23 +290,18 @@ pub(super) mod tests {
         let mut json = base_result_json();
         json["status"] = "failed".into();
         json["message"] = "Build failed.".into();
-        json["error_code"] = "BUILD_FAILED".into();
         serde_json::from_value(json).unwrap()
     }
 
     #[test]
     fn build_result_treats_empty_strings_as_none() {
-        // Shaped like the output of Unity's `JsonUtility` for a build without a platform switch.
+        // Shaped like the output of Unity's `JsonUtility` for a successful build.
         let json = r#"{
             "uuid": "1234",
             "status": "success",
             "message": "ok",
             "error_code": "",
-            "platform_switched": false,
-            "original_platform": "StandaloneOSX",
-            "switched_to": "",
             "build_time_seconds": 1.5,
-            "platform_switch_time_seconds": 0.0,
             "output_path": "/tmp/out",
             "build_result": "Succeeded",
             "platform": "StandaloneOSX",
@@ -369,9 +315,6 @@ pub(super) mod tests {
         let result: BuildResult = serde_json::from_str(json).unwrap();
 
         assert_eq!(result.editor_log_path, None);
-        assert_eq!(result.error_code, None);
-        assert_eq!(result.switched_to, None);
-        assert_eq!(result.original_platform.as_deref(), Some("StandaloneOSX"));
         assert_eq!(result.build_result.as_deref(), Some("Succeeded"));
         assert!(result.log_written);
     }
@@ -384,11 +327,7 @@ pub(super) mod tests {
             "status": "error",
             "message": "Unity editor is in Play Mode. Use --force to exit play mode.",
             "error_code": "IN_PLAY_MODE",
-            "platform_switched": false,
-            "original_platform": "",
-            "switched_to": "",
             "build_time_seconds": 0.0,
-            "platform_switch_time_seconds": 0.0,
             "output_path": "",
             "build_result": "",
             "platform": "",
@@ -402,32 +341,28 @@ pub(super) mod tests {
         let result: BuildResult = serde_json::from_str(json).unwrap();
 
         assert_eq!(result.status, BuildStatus::Error);
-        assert_eq!(result.error_code, Some(ErrorCode::InPlayMode));
         assert_eq!(result.build_result, None);
     }
 
     #[test]
-    fn build_result_maps_unrecognised_status_and_code_to_unknown() {
+    fn build_result_maps_unrecognised_status_to_unknown() {
         let mut json = base_result_json();
         json["status"] = "cancelled".into();
-        json["error_code"] = "SOMETHING_NEW".into();
 
         let result: BuildResult = serde_json::from_value(json).unwrap();
 
         assert_eq!(result.status, BuildStatus::Unknown);
-        assert_eq!(result.error_code, Some(ErrorCode::Unknown));
     }
 
     #[test]
     fn build_result_accepts_missing_and_null_optional_fields() {
         let mut json = base_result_json();
-        json["switched_to"] = serde_json::Value::Null;
+        json["platform"] = serde_json::Value::Null;
 
         let result: BuildResult = serde_json::from_value(json).unwrap();
 
-        assert_eq!(result.original_platform, None);
-        assert_eq!(result.switched_to, None);
         assert_eq!(result.platform, None);
+        assert_eq!(result.build_result, None);
         assert!(!result.log_written);
     }
 
