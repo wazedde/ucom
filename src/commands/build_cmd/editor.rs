@@ -11,7 +11,7 @@ use serde::de::IntoDeserializer;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use super::build_log::{log_errors, remove_old_log_file};
+use super::build_log::log_errors;
 use super::plan::BuildPlan;
 use super::{finish_build, start_build_status};
 use crate::cli_build::{BuildOptions, BuildScriptTarget};
@@ -24,6 +24,7 @@ use crate::unity::ProjectPath;
 use crate::unity::editor_process::{Pid, comparable_path, is_process_running};
 use crate::utils::native_progress::{NativeProgressBar, NativeProgressState};
 use crate::utils::path_ext::PlatformConsistentPathExt;
+use crate::utils::remove_old_log_file;
 use crate::utils::spawn_cmd::CommandError;
 use crate::utils::status_line::print_status;
 use crate::utils::warn_non_fatal;

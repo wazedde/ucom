@@ -131,10 +131,35 @@ pub fn resolve_absolute_dir_path(path: &impl AsRef<Path>) -> anyhow::Result<Cow<
     Ok(path)
 }
 
+/// Removes the log of an earlier run, so that it is never read or reported as this run's.
+pub fn remove_old_log_file(log_path: &Path) -> anyhow::Result<()> {
+    match fs::remove_file(log_path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e).with_context(|| {
+            format!(
+                "Failed to remove old log file: {}",
+                log_path.normalized_display()
+            )
+        }),
+        _ => Ok(()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::utils::test_util::TempDir;
+
+    #[test]
+    fn remove_old_log_file_removes_existing_and_ignores_missing() {
+        let dir = crate::utils::test_util::TempDir::new("remove-old-log");
+        let log_path = dir.path().join("Build-macos.log");
+
+        remove_old_log_file(&log_path).unwrap();
+
+        fs::write(&log_path, "old log").unwrap();
+        remove_old_log_file(&log_path).unwrap();
+        assert!(!log_path.exists());
+    }
 
     #[test]
     fn write_atomic_replaces_file_and_leaves_no_temp_file() {

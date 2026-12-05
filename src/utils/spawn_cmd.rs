@@ -3,7 +3,6 @@ use std::fmt::{Display, Formatter};
 use std::io::Read;
 use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Stdio};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use std::time::Instant;
@@ -121,9 +120,34 @@ const POLL_INTERVAL: Duration = Duration::from_millis(100);
 /// How long a cancelled batch process may take to exit before it is killed.
 const KILL_GRACE_PERIOD: Duration = Duration::from_secs(10);
 
+/// Receives Unity's log while Unity writes it.
+pub trait LogSink {
+    /// Called with the lines added to the log since the last call, each ending in a newline.
+    fn text(&mut self, text: &str);
+}
+
+/// Prints the log to stdout.
+struct EchoLog;
+
+impl LogSink for EchoLog {
+    fn text(&mut self, text: &str) {
+        print!("{text}");
+    }
+}
+
 /// Spawns command and outputs Unity's log to the console. Blocks until the command has finished
 /// or the user cancels; a cancelled command is stopped as [`OnCancel::Kill`] describes.
-pub fn wait_with_log_output(mut cmd: Command, log_file: &Path) -> Result<(), CommandError> {
+pub fn wait_with_log_output(cmd: Command, log_file: &Path) -> Result<(), CommandError> {
+    wait_with_log(cmd, log_file, &mut EchoLog)
+}
+
+/// Spawns command and passes Unity's log to `sink` while it runs. Blocks until the command has
+/// finished or the user cancels; a cancelled command is stopped as [`OnCancel::Kill`] describes.
+pub fn wait_with_log(
+    mut cmd: Command,
+    log_file: &Path,
+    sink: &mut (impl LogSink + Send),
+) -> Result<(), CommandError> {
     let _cancellable = CancellableWait::start();
     ensure_not_cancelled()?;
     // Unity writes its log to `log_file`. Stderr is kept for the error message, and read on a
@@ -137,32 +161,33 @@ pub fn wait_with_log_output(mut cmd: Command, log_file: &Path) -> Result<(), Com
         })
     });
 
-    let stop_monitoring = Arc::new(AtomicBool::new(false));
+    let stop_monitoring = AtomicBool::new(false);
 
-    let log_monitor = thread::spawn({
-        let stop_monitoring = stop_monitoring.clone();
-        let log_file = log_file.to_owned();
-        move || monitor_log_file(&log_file, Duration::from_millis(100), &stop_monitoring)
+    let (status, monitored) = thread::scope(|scope| {
+        let log_monitor = scope.spawn(|| {
+            monitor_log_file(log_file, Duration::from_millis(100), &stop_monitoring, sink)
+        });
+
+        let status = wait_for_child(&mut child, OnCancel::Kill, KILL_GRACE_PERIOD, cancel::state);
+        stop_monitoring.store(true, Ordering::Release);
+
+        // Wait for the log monitor thread to finish.
+        let monitored = match log_monitor.join() {
+            Ok(result) => result,
+            // Stdout was closed, as in `ucom build webgl | head`: the log can no longer be
+            // shown, which needs no warning.
+            Err(payload) if broken_pipe::is_broken_pipe(&*payload) => Ok(()),
+            Err(e) => Err(io::Error::other(format!(
+                "Log reader thread panicked: {e:?}"
+            ))),
+        };
+        (status, monitored)
     });
-
-    let status = wait_for_child(&mut child, OnCancel::Kill, KILL_GRACE_PERIOD, cancel::state);
-    stop_monitoring.store(true, Ordering::Release);
-
-    // Wait for the log monitor thread to finish.
-    let monitored = match log_monitor.join() {
-        Ok(result) => result,
-        // Stdout was closed, as in `ucom build webgl | head`: the log can no longer be shown,
-        // which needs no warning.
-        Err(payload) if broken_pipe::is_broken_pipe(&*payload) => Ok(()),
-        Err(e) => Err(io::Error::other(format!(
-            "Echo runner thread panicked: {e:?}"
-        ))),
-    };
 
     let status = status?;
     // The log is only shown; Unity's exit status decides the outcome.
     if let Err(e) = monitored {
-        warn_non_fatal!("Stopped showing the Unity log: {e}");
+        warn_non_fatal!("Stopped reading the Unity log: {e}");
     }
     // Processes started by Unity can keep the stderr pipe open after Unity exits, so this wait
     // can be cancelled too.
@@ -284,16 +309,17 @@ fn stop_child(
     Ok(())
 }
 
-/// Continuously reads the log file and prints it to the console.
+/// Reads the log file until `stop_logging` is set, and passes its text to `sink`.
 fn monitor_log_file(
     log_file: &Path,
     update_interval: Duration,
-    stop_logging: &Arc<AtomicBool>,
+    stop_logging: &AtomicBool,
+    sink: &mut impl LogSink,
 ) -> io::Result<()> {
     // Wait until the file exists.
     while !log_file.exists() {
         if stop_logging.load(Ordering::Acquire) {
-            // If the file writer thread has finished without creating the file, we can stop waiting.
+            // Unity has exited without creating the file, so there is nothing to wait for.
             return Ok(());
         }
         thread::sleep(update_interval);
@@ -303,10 +329,9 @@ fn monitor_log_file(
     let mut reader = io::BufReader::new(file);
     // The buffer can get quite large, pre-allocate a reasonable amount of memory.
     let mut buffer = Vec::with_capacity(128 * 1024);
-    let mut ended_with_newline = false;
 
     loop {
-        // Don't immediately exit if the file writer thread has finished to be able to read any last data.
+        // Don't stop as soon as Unity has exited: read the last of the log first.
         let should_stop = stop_logging.load(Ordering::Acquire);
 
         match reader.read_to_end(&mut buffer) {
@@ -314,16 +339,16 @@ fn monitor_log_file(
             _ => {}
         }
 
-        let text = take_log_text(&mut buffer, should_stop);
+        let mut text = take_log_text(&mut buffer, should_stop);
         if !text.is_empty() {
-            ended_with_newline = text.ends_with('\n');
-            print!("{text}");
+            if !text.ends_with('\n') {
+                // The log ended without a newline.
+                text.push('\n');
+            }
+            sink.text(&text);
         }
 
         if should_stop {
-            if !ended_with_newline {
-                println!();
-            }
             break;
         }
         thread::sleep(update_interval);
@@ -332,33 +357,21 @@ fn monitor_log_file(
     Ok(())
 }
 
-/// Takes the text read so far from `buffer`. Unity's log is UTF-8, but a plugin can write other
-/// bytes; those become `U+FFFD`. A character whose last bytes have not been read yet stays in
-/// the buffer, unless `at_end` says no more bytes will come.
+/// Takes the whole lines read so far from `buffer`, or all of it when `at_end` says no more bytes
+/// will come. Unity's log is UTF-8, but a plugin can write other bytes; those become `U+FFFD`.
+/// A newline never occurs inside a UTF-8 character, so a whole line has only whole characters.
 fn take_log_text(buffer: &mut Vec<u8>, at_end: bool) -> String {
     let complete = if at_end {
         buffer.len()
     } else {
-        buffer.len() - incomplete_char_len(buffer)
+        buffer
+            .iter()
+            .rposition(|&b| b == b'\n')
+            .map_or(0, |newline| newline + 1)
     };
     let text = String::from_utf8_lossy(&buffer[..complete]).into_owned();
     buffer.drain(..complete);
     text
-}
-
-/// The number of bytes at the end of `bytes` that start a UTF-8 character but do not finish it.
-fn incomplete_char_len(bytes: &[u8]) -> usize {
-    for (&byte, len) in bytes.iter().rev().take(3).zip(1..) {
-        let char_len = match byte {
-            0x80..=0xBF => continue, // A continuation byte: look further back.
-            0xC0..=0xDF => 2,
-            0xE0..=0xEF => 3,
-            0xF0..=0xF7 => 4,
-            _ => return 0,
-        };
-        return if len < char_len { len } else { 0 };
-    }
-    0
 }
 
 #[cfg(test)]
@@ -366,26 +379,26 @@ mod tests {
     use super::*;
 
     #[test]
-    fn log_text_waits_for_the_rest_of_a_split_character() {
-        let mut buffer = b"caf\xC3".to_vec();
-        assert_eq!(take_log_text(&mut buffer, false), "caf");
-        assert_eq!(buffer, b"\xC3");
+    fn log_text_waits_for_the_rest_of_a_line() {
+        let mut buffer = b"one\ncaf\xC3".to_vec();
+        assert_eq!(take_log_text(&mut buffer, false), "one\n");
+        assert_eq!(buffer, b"caf\xC3");
 
         buffer.extend_from_slice(b"\xA9\n");
-        assert_eq!(take_log_text(&mut buffer, false), "\u{e9}\n");
+        assert_eq!(take_log_text(&mut buffer, false), "caf\u{e9}\n");
         assert!(buffer.is_empty());
     }
 
     #[test]
     fn log_text_replaces_bytes_that_are_not_utf8() {
         // A Latin-1 'é', as a plugin might write it.
-        let mut buffer = b"caf\xE9 au lait".to_vec();
-        assert_eq!(take_log_text(&mut buffer, false), "caf\u{FFFD} au lait");
+        let mut buffer = b"caf\xE9 au lait\n".to_vec();
+        assert_eq!(take_log_text(&mut buffer, false), "caf\u{FFFD} au lait\n");
 
-        // At the end, a character that was never finished is shown as it is.
+        // At the end, the rest is taken as it is, also without a newline.
         let mut buffer = b"caf\xE9".to_vec();
-        assert_eq!(take_log_text(&mut buffer, false), "caf");
-        assert_eq!(take_log_text(&mut buffer, true), "\u{FFFD}");
+        assert_eq!(take_log_text(&mut buffer, false), "");
+        assert_eq!(take_log_text(&mut buffer, true), "caf\u{FFFD}");
     }
 
     #[test]

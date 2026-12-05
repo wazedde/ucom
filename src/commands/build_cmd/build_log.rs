@@ -1,14 +1,13 @@
 //! Reading build logs: the build report and error lines.
 
-use std::fs::{self, File};
+use std::fs::File;
 use std::io::{BufRead, BufReader};
 use std::path::Path;
 
-use anyhow::{Context, anyhow};
+use anyhow::anyhow;
 use itertools::Itertools;
 
 use crate::style_definitions::Tone;
-use crate::utils::path_ext::PlatformConsistentPathExt;
 use crate::utils::status_line::print_status;
 
 pub(super) fn print_build_report(log_path: &Path, tone: Tone) {
@@ -124,23 +123,11 @@ fn line_contains_error(line: &str) -> bool {
     ERROR_PREFIXES.iter().any(|prefix| line.contains(prefix))
 }
 
-/// Removes the log file of a previous build, so a stale log is never reported.
-pub(super) fn remove_old_log_file(log_path: &Path) -> anyhow::Result<()> {
-    match fs::remove_file(log_path) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e).with_context(|| {
-            format!(
-                "Failed to remove old log file: {}",
-                log_path.normalized_display()
-            )
-        }),
-        _ => Ok(()),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::utils::test_util::TempDir;
+    use std::fs;
 
     #[test]
     fn error_lines_drop_the_builder_prefix_and_repeated_errors() {
@@ -165,18 +152,6 @@ mod tests {
                 "Failed to create output directory",
             ]
         );
-    }
-
-    #[test]
-    fn remove_old_log_file_removes_existing_and_ignores_missing() {
-        let dir = TempDir::new("remove-old-log");
-        let log_path = dir.path().join("Build-macos.log");
-
-        remove_old_log_file(&log_path).unwrap();
-
-        fs::write(&log_path, "old log").unwrap();
-        remove_old_log_file(&log_path).unwrap();
-        assert!(!log_path.exists());
     }
 
     #[test]

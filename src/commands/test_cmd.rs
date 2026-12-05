@@ -1,10 +1,12 @@
 use crate::cli::Verbosity;
 use crate::commands::unity_command_builder::print_command_if_verbose;
-use std::path::Path;
+use std::fmt::{self, Display, Formatter};
+use std::fs;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Instant;
 
-use anyhow::bail;
+use anyhow::{Context, bail};
 use chrono::Local;
 use uuid::Uuid;
 
@@ -15,11 +17,17 @@ use crate::commands::unity_command_builder::UnityCommandBuilder;
 use crate::nunit::{TestCase, TestResult, TestRun};
 use crate::style_definitions::{Styled, Tone};
 use crate::unity::ProjectPath;
-use crate::utils::ReportedFailure;
-use crate::utils::native_progress::{NativeProgressBar, NativeProgressState};
 use crate::utils::path_ext::PlatformConsistentPathExt;
-use crate::utils::spawn_cmd::{OnCancel, build_command_line, wait_with_stdout};
-use crate::utils::status_line::{StatusLine, print_status};
+use crate::utils::spawn_cmd::{OnCancel, build_command_line, wait_with_log, wait_with_stdout};
+use crate::utils::status_line::print_status;
+use crate::utils::{ReportedFailure, remove_old_log_file};
+
+mod progress;
+
+use progress::{LiveReport, TestProgress};
+
+/// Unity's log of a test run, in the project, unless the Unity arguments name another.
+const TEST_LOG: &str = "Logs/ucom-tests.log";
 
 pub fn run_tests(arguments: &TestArguments, verbosity: Verbosity) -> anyhow::Result<()> {
     let start_time = Instant::now();
@@ -37,6 +45,7 @@ pub fn run_tests(arguments: &TestArguments, verbosity: Verbosity) -> anyhow::Res
     );
 
     let output_path = setup.project.join(test_results);
+    let log_file = arguments.log_file(&setup.project);
     let test_command = arguments.build_cmd(&setup.project, &editor_exe, &output_path);
 
     if arguments.dry_run {
@@ -44,20 +53,28 @@ pub fn run_tests(arguments: &TestArguments, verbosity: Verbosity) -> anyhow::Res
         return Ok(());
     }
 
+    if let Some(log_file) = &log_file {
+        prepare_log_file(log_file)?;
+    }
     print_command_if_verbose(&test_command, verbosity);
-    let tests_result = {
-        let _status = StatusLine::new_if(
-            !verbosity.is_quiet(),
-            "Running",
-            format!(
-                "{} tests for project in {}",
-                arguments.platform,
-                setup.project.normalized_display()
-            ),
-        );
-        let _progress_guard = NativeProgressBar::with_state(NativeProgressState::Indeterminate);
-        wait_with_stdout(test_command, OnCancel::Kill)
+    let mut progress = TestProgress::new(
+        arguments.platform.test_platform(),
+        format_args!(
+            "{} tests for project in {}",
+            arguments.platform,
+            setup.project.normalized_display()
+        ),
+        arguments.show_results,
+        arguments.is_filtered(),
+        !verbosity.is_quiet(),
+    );
+    // Without a log file to read, as with `-logFile -`, Unity's output goes to the console and
+    // there is no live progress; the results come from the report afterwards.
+    let tests_result = match &log_file {
+        Some(log_file) => wait_with_log(test_command, log_file, &mut progress),
+        None => wait_with_stdout(test_command, OnCancel::Kill),
     };
+    let live = progress.finish();
 
     let tests_failed = match tests_result {
         Ok(()) => false,
@@ -68,8 +85,12 @@ pub fn run_tests(arguments: &TestArguments, verbosity: Verbosity) -> anyhow::Res
 
     if !output_path.exists() {
         // Stupid workaround for Unity not returning an error when project is already open.
+        let see_log = log_file
+            .as_ref()
+            .map(|l| format!(" See the Unity log: {}", l.normalized_display()))
+            .unwrap_or_default();
         bail!(
-            "Unable to run tests, is another Unity instance running with this same project open?"
+            "Unable to run tests, is another Unity instance running with this same project open?{see_log}"
         );
     }
 
@@ -78,6 +99,8 @@ pub fn run_tests(arguments: &TestArguments, verbosity: Verbosity) -> anyhow::Res
         start_time,
         &setup.project,
         &output_path,
+        log_file.as_deref(),
+        live,
         tests_failed,
         verbosity,
     )?;
@@ -99,14 +122,29 @@ fn tests_failed_error() -> ReportedFailure {
     }
 }
 
-/// Prints the test results. With `--quiet`, the lines about the run and its report file are left
-/// out; the test cases (as `--results` asks) and the result line are always printed, so a failed
-/// run never ends without saying why.
+/// Removes the log of an earlier run, so that its messages are not read as this run's progress,
+/// and creates the log's folder.
+fn prepare_log_file(log_file: &Path) -> anyhow::Result<()> {
+    remove_old_log_file(log_file)?;
+    if let Some(dir) = log_file.parent().filter(|d| !d.as_os_str().is_empty()) {
+        fs::create_dir_all(dir)
+            .with_context(|| format!("Cannot create {}", dir.normalized_display()))?;
+    }
+    Ok(())
+}
+
+/// Prints the test results. With `--quiet`, the lines about the run, its report and its log are
+/// left out; the test cases (as `--results` asks) and the result line are always printed, so a
+/// failed run never ends without saying why. Test cases already printed while the tests ran
+/// (`live`) are not printed again.
+#[expect(clippy::too_many_arguments)]
 fn print_results(
     arguments: &TestArguments,
     start_time: Instant,
     project: &ProjectPath,
     output_path: &Path,
+    log_file: Option<&Path>,
+    live: LiveReport,
     tests_failed: bool,
     verbosity: Verbosity,
 ) -> anyhow::Result<()> {
@@ -118,6 +156,9 @@ fn print_results(
 
     let quiet = verbosity.is_quiet();
     if !quiet {
+        if live.printed_any {
+            println!();
+        }
         print_status(
             tone,
             "Finished",
@@ -133,22 +174,24 @@ fn print_results(
     let test_run = TestRun::from_file(output_path)?;
     if !quiet {
         print_status(tone, "Report", output_path.to_string_lossy());
+        if let Some(log_file) = log_file {
+            print_status(tone, "Log", log_file.normalized_display());
+        }
     }
 
-    match arguments.show_results {
-        ShowResults::Errors => {
-            let r = test_run
-                .test_cases
-                .iter()
-                .filter(|tc| tc.result != TestResult::Passed);
-            print_test_cases(r);
+    // Normally every test was reported while it ran. Unity reports none with a test framework
+    // older than the progress messages, and could leave some out if a run is cut short. Two
+    // test cases can share a full name, so each report skips one case with that name.
+    let mut reported = live.finished;
+    print_test_cases(test_run.test_cases.iter().filter(|tc| {
+        if let Some(count) = reported.get_mut(&tc.full_name)
+            && *count > 0
+        {
+            *count -= 1;
+            return false;
         }
-
-        ShowResults::All => {
-            print_test_cases(test_run.test_cases.iter());
-        }
-        ShowResults::None => {}
-    }
+        shows(arguments.show_results, tc.result)
+    }));
 
     if !quiet {
         println!();
@@ -173,11 +216,54 @@ fn print_results(
 }
 
 impl TestArguments {
+    /// The position of `flag` in the extra Unity arguments, if they hold it.
+    fn unity_flag(&self, flag: &str) -> Option<usize> {
+        self.args
+            .as_deref()?
+            .iter()
+            .position(|a| a.eq_ignore_ascii_case(flag))
+    }
+
+    /// The value after `flag` in the extra Unity arguments. `None` if the flag is missing or has
+    /// no value: it is last, or followed by another flag (or `-`, Unity's name for stdout).
+    fn unity_arg(&self, flag: &str) -> Option<&str> {
+        let i = self.unity_flag(flag)?;
+        let value = self.args.as_deref()?.get(i + 1)?;
+        (!value.starts_with('-')).then_some(value.as_str())
+    }
+
+    /// The log file ucom reads for the progress: [`TEST_LOG`], or the file the extra Unity
+    /// arguments name with `-logFile`. `None` if their `-logFile` names no file, as `-logFile -`
+    /// does to send the log to stdout.
+    fn log_file(&self, project: &ProjectPath) -> Option<PathBuf> {
+        if self.unity_flag("-logFile").is_none() {
+            return Some(project.join(TEST_LOG));
+        }
+        self.unity_arg("-logFile").map(PathBuf::from)
+    }
+
+    /// Whether a filter limits the tests that run.
+    fn is_filtered(&self) -> bool {
+        self.categories.is_some()
+            || self.tests.is_some()
+            || self.assemblies.is_some()
+            || [
+                "-testFilter",
+                "-testCategory",
+                "-assemblyNames",
+                "-testSettingsFile",
+            ]
+            .iter()
+            .any(|flag| self.unity_flag(flag).is_some())
+    }
+
     fn build_cmd(&self, project: &ProjectPath, editor_exe: &Path, output_dir: &Path) -> Command {
-        // Build the command using the builder pattern.
+        // Build the command using the builder pattern. `-automated` makes Unity log the test
+        // plan and each test as it starts and finishes, which ucom shows as progress.
         let mut builder = UnityCommandBuilder::new(editor_exe.to_path_buf())
             .with_project_path(project.to_path_buf())
             .add_arg("-runTests")
+            .add_arg("-automated")
             .add_arg("-testPlatform")
             .add_arg(self.platform.test_platform())
             .batch_mode(self.mode == TestMode::Batch);
@@ -208,12 +294,58 @@ impl TestArguments {
         // Add test results path
         builder = builder.add_arg("-testResults").add_arg(output_dir);
 
+        // A `-logFile` among the extra arguments is the user's choice.
+        if self.unity_flag("-logFile").is_none() {
+            builder = builder.with_log_file(project.join(TEST_LOG));
+        }
+
         // Add any additional arguments
         if let Some(a) = self.args.as_ref() {
             builder = builder.add_args(a);
         }
 
         builder.build()
+    }
+}
+
+/// Whether `--results` asks to show a test case with this result.
+fn shows(show_results: ShowResults, result: TestResult) -> bool {
+    match show_results {
+        ShowResults::All => true,
+        ShowResults::Errors => result != TestResult::Passed,
+        ShowResults::None => false,
+    }
+}
+
+/// A test case as ucom shows it: the result, the name and the duration, then the message that
+/// explains a result other than passed, indented.
+struct CaseLine<'a> {
+    result: TestResult,
+    name: &'a str,
+    /// In seconds.
+    duration: f64,
+    /// Trimmed; empty if there is none.
+    message: &'a str,
+}
+
+impl Display for CaseLine<'_> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        let (name_tone, tone) = if self.result == TestResult::Passed {
+            (Tone::Plain, Tone::Success)
+        } else {
+            (Tone::Error, Tone::Error)
+        };
+        write!(
+            f,
+            "{s}: {n}; finished in {t:.2}s",
+            s = self.result.as_ref().tone(tone).bold(),
+            n = self.name.tone(name_tone),
+            t = self.duration,
+        )?;
+        for line in self.message.lines() {
+            write!(f, "\n{INDENT}{line}")?;
+        }
+        Ok(())
     }
 }
 
@@ -224,34 +356,26 @@ fn print_test_cases<'a>(test_cases: impl Iterator<Item = &'a TestCase>) {
     }
 
     for test_case in test_cases {
-        let (name_tone, tone) = if test_case.result == TestResult::Passed {
-            (Tone::Plain, Tone::Success)
-        } else {
-            (Tone::Error, Tone::Error)
-        };
-
         println!(
-            "{s}: {n}; finished in {t:.2}s",
-            s = test_case.result.as_ref().tone(tone).bold(),
-            n = test_case.full_name.tone(name_tone),
-            t = test_case.duration,
-        );
-
-        if let Some(message) = result_message(test_case) {
-            for line in message.lines() {
-                println!("{INDENT}{line}");
+            "{}",
+            CaseLine {
+                result: test_case.result,
+                name: &test_case.full_name,
+                duration: test_case.duration,
+                message: result_message(test_case),
             }
-        }
+        );
     }
 }
 
 /// The message that explains a result other than passed: the failure message, or why the
-/// test was skipped.
-fn result_message(test_case: &TestCase) -> Option<&str> {
+/// test was skipped. Empty if there is none.
+fn result_message(test_case: &TestCase) -> &str {
     [&test_case.failure_message, &test_case.skip_reason]
         .into_iter()
         .map(|m| m.trim())
         .find(|m| !m.is_empty())
+        .unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -261,18 +385,84 @@ mod tests {
     use crate::utils::test_util::temp_project;
     use clap::Parser;
 
-    /// The value after `flag` in the Unity command line for `ucom test editmode <extra>`.
-    fn unity_arg_after(extra: &[&str], flag: &str) -> Option<String> {
-        let (_dir, project) = temp_project("test-args");
+    fn test_arguments(extra: &[&str]) -> TestArguments {
         let cli = Cli::try_parse_from(["ucom", "test", "editmode"].iter().chain(extra)).unwrap();
         let Some(CliCommand::Test(arguments)) = cli.command else {
             unreachable!("parsed a test command")
         };
-        let cmd = arguments.build_cmd(&project, Path::new("Unity"), Path::new("results.xml"));
-        let args: Vec<_> = cmd
+        arguments
+    }
+
+    /// The Unity command line for `arguments`.
+    fn unity_args(arguments: &TestArguments, project: &ProjectPath) -> Vec<String> {
+        arguments
+            .build_cmd(project, Path::new("Unity"), Path::new("results.xml"))
             .get_args()
             .map(|a| a.to_string_lossy().into_owned())
+            .collect()
+    }
+
+    /// The log file ucom reads, relative to the project, and the `-logFile` values in the Unity
+    /// command line, for `ucom test editmode <extra>`.
+    fn log_files(extra: &[&str]) -> (Option<PathBuf>, Vec<String>) {
+        let (_dir, project) = temp_project("test-log");
+        let arguments = test_arguments(extra);
+        let log_file = arguments.log_file(&project).map(|l| {
+            l.strip_prefix(&*project)
+                .map(Path::to_path_buf)
+                .unwrap_or(l)
+        });
+        let args = unity_args(&arguments, &project);
+        let values = args
+            .iter()
+            .enumerate()
+            .filter(|(_, a)| *a == "-logFile")
+            .filter_map(|(i, _)| args.get(i + 1).cloned())
             .collect();
+        (log_file, values)
+    }
+
+    #[test]
+    fn the_test_log_goes_to_the_project_logs_by_default() {
+        let (log_file, values) = log_files(&[]);
+        assert_eq!(log_file, Some(PathBuf::from(TEST_LOG)));
+        assert_eq!(values.len(), 1);
+        assert!(values[0].ends_with("ucom-tests.log"), "{values:?}");
+    }
+
+    #[test]
+    fn a_log_file_in_the_unity_arguments_is_read_instead() {
+        let (log_file, values) = log_files(&["--", "-logFile", "my.log"]);
+        assert_eq!(log_file, Some(PathBuf::from("my.log")));
+        assert_eq!(values, ["my.log"]);
+    }
+
+    #[test]
+    fn a_log_file_flag_without_a_file_leaves_nothing_to_read() {
+        for extra in [
+            &["--", "-logFile", "-"][..],
+            &["--", "-logFile"],
+            &["--", "-logFile", "-quit"],
+        ] {
+            let (log_file, values) = log_files(extra);
+            assert_eq!(log_file, None, "{extra:?}");
+            // Only the user's own -logFile is passed.
+            assert!(values.len() <= 1, "{extra:?}: {values:?}");
+        }
+    }
+
+    #[test]
+    fn filters_in_the_unity_arguments_count_as_filters() {
+        assert!(!test_arguments(&[]).is_filtered());
+        assert!(test_arguments(&["--tests", "A"]).is_filtered());
+        assert!(test_arguments(&["--", "-testSettingsFile", "s.json"]).is_filtered());
+        assert!(test_arguments(&["--", "-testfilter", "A"]).is_filtered());
+    }
+
+    /// The value after `flag` in the Unity command line for `ucom test editmode <extra>`.
+    fn unity_arg_after(extra: &[&str], flag: &str) -> Option<String> {
+        let (_dir, project) = temp_project("test-args");
+        let args = unity_args(&test_arguments(extra), &project);
         let i = args.iter().position(|a| a == flag)?;
         args.get(i + 1).cloned()
     }

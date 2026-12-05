@@ -166,6 +166,12 @@ pub fn clear_line(out: &mut impl Write) -> io::Result<()> {
     Ok(())
 }
 
+/// Prints a line to stdout. A status line that is shown is cleared first and shown again
+/// afterwards, so that the two do not mix.
+pub fn print_line(msg: impl Display) {
+    shown().hidden_while(|_| println!("{msg}"));
+}
+
 /// Prints a line to stderr. A status line that is shown is cleared first and shown again
 /// afterwards, so that the two do not mix.
 pub fn eprint_line(msg: impl Display) {

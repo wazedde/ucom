@@ -36,6 +36,18 @@ const TESTS: &[(&str, fn())] = &[
         "editor_build_succeeds_and_moves_the_log",
         editor_build_succeeds_and_moves_the_log,
     ),
+    (
+        "test_run_reports_each_test_once",
+        test_run_reports_each_test_once,
+    ),
+    (
+        "test_run_without_progress_reports_from_the_results",
+        test_run_without_progress_reports_from_the_results,
+    ),
+    (
+        "test_run_with_the_log_on_stdout_shows_the_log",
+        test_run_with_the_log_on_stdout_shows_the_log,
+    ),
     #[cfg(unix)]
     (
         "cancelled_batch_build_removes_the_injected_script",
@@ -118,6 +130,79 @@ fn editor_build_succeeds_and_moves_the_log() {
         "IPC files left behind: {:?}",
         env.ipc_files()
     );
+}
+
+/// Runs `ucom test editmode` against the fake in `mode`, and checks that each test is
+/// reported once and that the failed test fails the run.
+fn check_test_run(label: &str, mode: &str) -> String {
+    let env = TestEnv::new(label);
+    env.install_fake_editor();
+
+    let output = env
+        .ucom(&["test", "editmode", "-p", &env.project_arg()])
+        .env(FAKE_MODE, mode)
+        .output()
+        .unwrap();
+
+    assert_eq!(output.status.code(), Some(2), "{}", describe(&output));
+    let out = stdout(&output);
+    for line in [
+        "Failed: EditModeTests.FailsOnPurpose;",
+        "Skipped: EditModeTests.IsSkipped;",
+        "Passed: EditModeTests.Passes;",
+    ] {
+        assert_eq!(out.matches(line).count(), 1, "{line:?} once in:\n{out}");
+    }
+    assert_contains(&out, "\n  Failing on purpose");
+    assert_contains(&out, "Result: Error. 3 total; 1 passed; 1 failed");
+    let log = fs::read_to_string(env.project().join("Logs/ucom-tests.log")).unwrap();
+    assert_contains(&log, "-automated");
+    out
+}
+
+fn test_run_reports_each_test_once() {
+    let out = check_test_run("tests", "tests");
+    // Reported while the tests ran, so before the lines about the finished run.
+    let failed = out.find("Failed: EditModeTests.FailsOnPurpose").unwrap();
+    assert!(failed < out.find("Finished").unwrap(), "{out}");
+}
+
+fn test_run_without_progress_reports_from_the_results() {
+    let out = check_test_run("tests-silent", "tests-silent");
+    let failed = out.find("Failed: EditModeTests.FailsOnPurpose").unwrap();
+    assert!(failed > out.find("Finished").unwrap(), "{out}");
+}
+
+fn test_run_with_the_log_on_stdout_shows_the_log() {
+    let env = TestEnv::new("tests-stdout");
+    env.install_fake_editor();
+
+    let output = env
+        .ucom(&[
+            "test",
+            "editmode",
+            "-p",
+            &env.project_arg(),
+            "--",
+            "-logFile",
+            "-",
+        ])
+        .env(FAKE_MODE, "tests")
+        .output()
+        .unwrap();
+
+    assert_eq!(output.status.code(), Some(2), "{}", describe(&output));
+    let out = stdout(&output);
+    // Unity's log, as before ucom read it for the progress.
+    assert_contains(&out, "fake unity");
+    // The tests come from the report, once each, and there is no log file to point to.
+    assert_eq!(
+        out.matches("Failed: EditModeTests.FailsOnPurpose;").count(),
+        1,
+        "{out}"
+    );
+    assert!(!out.contains(" Log "), "{out}");
+    assert!(!env.project().join("Logs/ucom-tests.log").exists());
 }
 
 #[cfg(unix)]
@@ -548,6 +633,11 @@ mod fake {
     /// - `batch-ignore-ctrl-c`: like `batch-wait`, but ignores Ctrl+C (Unix only).
     /// - `editor`: an open editor that answers build commands with a successful result.
     /// - `editor-silent`: an open editor that never answers.
+    /// - `tests`: a test run with one failed, one skipped and one passed test. Writes the test
+    ///   progress messages to the log and the results to `-testResults`, and exits with 2.
+    /// - `tests-silent`: like `tests`, without progress messages, as an old test framework.
+    ///
+    /// With `-logFile -`, the log goes to stdout, as Unity's does.
     ///
     /// Every mode stops by itself after 60 s, so a failed test leaves nothing running.
     pub fn run(mode: &str) -> ExitCode {
@@ -585,6 +675,18 @@ mod fake {
                 }
                 ExitCode::SUCCESS
             }
+            "tests" | "tests-silent" => {
+                let mut log = format!("fake unity {}\n", args.join(" "));
+                if mode == "tests" {
+                    log.push_str(UTP_LOG);
+                }
+                match arg_after("-logFile").expect("no -logFile").as_str() {
+                    "-" => print!("{log}"),
+                    path => fs::write(path, log).unwrap(),
+                }
+                fs::write(arg_after("-testResults").expect("no -testResults"), RESULTS).unwrap();
+                ExitCode::from(2)
+            }
             "editor" | "editor-silent" => {
                 let project = PathBuf::from(arg_after("-projectPath").expect("no -projectPath"));
                 announce_started();
@@ -603,6 +705,43 @@ mod fake {
             }
         }
     }
+
+    /// What Unity 2021.3 logs for the tests in [`RESULTS`] when started with `-automated`.
+    const UTP_LOG: &str = r#"
+##utp:{"type":"TestPlan","time":1,"version":2,"phase":"Immediate","processId":1,"tests":["EditModeTests.FailsOnPurpose","EditModeTests.IsSkipped","EditModeTests.Passes"]}
+##utp:{"type":"TestStatus","time":1,"version":2,"phase":"Begin","processId":1,"name":"EditModeTests.FailsOnPurpose","state":0}
+##utp:{"type":"TestStatus","time":1,"version":2,"phase":"End","processId":1,"name":"EditModeTests.FailsOnPurpose","state":5,"message":"Failing on purpose","duration":4,"durationMicroseconds":4087,"stackTrace":"","fileName":"","lineNumber":19}
+##utp:{"type":"TestStatus","time":1,"version":2,"phase":"Begin","processId":1,"name":"EditModeTests.IsSkipped","state":0}
+##utp:{"type":"TestStatus","time":1,"version":2,"phase":"End","processId":1,"name":"EditModeTests.IsSkipped","state":3,"message":"Always skipped","duration":0,"durationMicroseconds":69,"stackTrace":"","fileName":"","lineNumber":15}
+##utp:{"type":"TestStatus","time":1,"version":2,"phase":"Begin","processId":1,"name":"EditModeTests.Passes","state":0}
+##utp:{"type":"TestStatus","time":1,"version":2,"phase":"End","processId":1,"name":"EditModeTests.Passes","state":4,"message":"","duration":3,"durationMicroseconds":3204,"stackTrace":"","fileName":"","lineNumber":11}
+"#;
+
+    /// The results of a test run with one failed, one skipped and one passed test.
+    const RESULTS: &str = r#"<?xml version="1.0" encoding="utf-8"?>
+<test-run id="2" testcasecount="3" result="Failed(Child)" total="3" passed="1" failed="1" inconclusive="0" skipped="1" asserts="0" engine-version="3.5.0.0" clr-version="4.0.30319.42000" start-time="2026-12-05 09:15:42Z" end-time="2026-12-05 09:15:42Z" duration="0.1026401">
+  <test-suite type="TestFixture" id="1008" name="EditModeTests" fullname="EditModeTests" classname="EditModeTests" runstate="Runnable" testcasecount="3" result="Failed" site="Child" start-time="2026-12-05 09:15:42Z" end-time="2026-12-05 09:15:42Z" duration="0.096621" total="3" passed="1" failed="1" inconclusive="0" skipped="1" asserts="0">
+    <properties />
+    <test-case id="1011" name="FailsOnPurpose" fullname="EditModeTests.FailsOnPurpose" methodname="FailsOnPurpose" classname="EditModeTests" runstate="Runnable" seed="1" result="Failed" start-time="2026-12-05 09:15:42Z" end-time="2026-12-05 09:15:42Z" duration="0.004087" asserts="0">
+      <properties />
+      <failure>
+        <message><![CDATA[Failing on purpose]]></message>
+      </failure>
+    </test-case>
+    <test-case id="1010" name="IsSkipped" fullname="EditModeTests.IsSkipped" methodname="IsSkipped" classname="EditModeTests" runstate="Ignored" seed="1" result="Skipped" label="Ignored" start-time="2026-12-05 09:15:42Z" end-time="2026-12-05 09:15:42Z" duration="0.000069" asserts="0">
+      <properties>
+        <property name="_SKIPREASON" value="Always skipped" />
+      </properties>
+      <reason>
+        <message><![CDATA[Always skipped]]></message>
+      </reason>
+    </test-case>
+    <test-case id="1009" name="Passes" fullname="EditModeTests.Passes" methodname="Passes" classname="EditModeTests" runstate="Runnable" seed="1" result="Passed" start-time="2026-12-05 09:15:42Z" end-time="2026-12-05 09:15:42Z" duration="0.003204" asserts="0">
+      <properties />
+    </test-case>
+  </test-suite>
+</test-run>
+"#;
 
     /// Answers each build command file in the project with a successful result, as
     /// `UnityBuilder.cs` does: the log at the command's `log_path`, then the result file.

@@ -24,7 +24,8 @@ use crate::utils::spawn_cmd::{
 use crate::utils::status_line::{StatusLine, print_status};
 use crate::utils::warn_non_fatal;
 
-use build_log::{log_errors, print_build_report, remove_old_log_file};
+use crate::utils::remove_old_log_file;
+use build_log::{log_errors, print_build_report};
 use editor::build_via_editor;
 use plan::BuildPlan;
 use script::inject_build_script;
