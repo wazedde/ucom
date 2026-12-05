@@ -136,6 +136,13 @@ Not applicable when building via the open editor:
 
 `webgl`, `android`, `ios`, `win32`, `win64`, `macos`, `linux64`
 
+### Output
+
+While Unity builds, ucom shows the stage Unity is in, what it is doing (compiling C#, IL2CPP, C++, shaders with their
+pass and variant count) and how long the stage has run. Errors are printed as soon as Unity logs them, and the build
+report ends with the slowest stages. When the output is not a terminal, each stage is printed on a line of its own.
+Use `-v` to see Unity's log instead; it is always kept in the log file.
+
 ### Modes
 
 - `batch` - Headless, quit after build (default)
@@ -150,6 +157,8 @@ Not applicable when building via the open editor:
 - `--show` - Open output folder
 - `--allow-debugging` - Enable remote debugging
 - `--profiling` - Enable profiler
+- `--clean-cache` - Discard Unity's build cache and rebuild scripts and player data (`-O CleanBuildCache`); imported
+  assets are kept
 - `-o, --output <DIR>` - Custom output path
 - Without `-o`, builds go to `Builds/Release/<target>`, or `Builds/Debug/<target>` for a development build
 
@@ -191,7 +200,8 @@ These work with every command, before or after the command name:
 
 - `--color <auto|always|never>` - When to use colour (see `NO_COLOR` and `CLICOLOR_FORCE` below)
 - `-q, --quiet` - Hide ucom's progress and informational messages; results and errors are still shown
-- `-v, --verbose` - Show more detail, such as the Unity command line that ucom runs
+- `-v, --verbose` - Show more detail: the Unity command line that ucom runs, and Unity's own log instead of the
+  progress of builds and test runs
 
 ## Environment Variables
 

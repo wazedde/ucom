@@ -8,6 +8,7 @@ use anyhow::anyhow;
 use itertools::Itertools;
 
 use crate::style_definitions::Tone;
+use crate::utils::path_ext::PlatformConsistentPathExt;
 use crate::utils::status_line::print_status;
 
 pub(super) fn print_build_report(log_path: &Path, tone: Tone) {
@@ -47,7 +48,7 @@ fn log_lines(file: File) -> impl Iterator<Item = String> {
 
 /// Prefix of the error lines that the builder script writes, including the errors from Unity's
 /// build report, which usually also appear in the log as Unity wrote them.
-const BUILDER_ERROR_PREFIX: &str = "[Builder] Error: ";
+pub(super) const BUILDER_ERROR_PREFIX: &str = "[Builder] Error: ";
 
 /// Returns the unique error lines in the given log file, without the builder's prefix.
 pub(super) fn find_log_errors(log_file: &Path) -> std::io::Result<Vec<String>> {
@@ -76,12 +77,7 @@ fn error_lines(lines: impl Iterator<Item = String>) -> Vec<String> {
         .into_iter()
         .filter_map(|(line, error)| match error {
             Some(error) => Some(error),
-            None if builder_errors
-                .iter()
-                .any(|e| line.contains(e) || e.contains(line)) =>
-            {
-                None
-            }
+            None if builder_errors.iter().any(|e| same_error(e, line)) => None,
             None => Some(line),
         })
         .unique()
@@ -89,12 +85,31 @@ fn error_lines(lines: impl Iterator<Item = String>) -> Vec<String> {
         .collect_vec()
 }
 
+/// Whether two error lines report the same error: one contains the other, as a builder error
+/// line contains the Unity error it repeats. An empty line is no error.
+pub(super) fn same_error(a: &str, b: &str) -> bool {
+    !a.is_empty() && !b.is_empty() && (a.contains(b) || b.contains(a))
+}
+
 /// Returns the error lines of a log as one error, or `None` if the log cannot be read or holds
-/// no errors.
-pub(super) fn log_errors(log_file: &Path) -> Option<anyhow::Error> {
+/// no errors. Errors in `shown`, already printed while Unity built, are left out; if no other
+/// error is left, the error only says how many were shown.
+pub(super) fn log_errors(log_file: &Path, shown: &[String]) -> Option<anyhow::Error> {
     let errors = find_log_errors(log_file).ok()?;
+    let errors = errors
+        .into_iter()
+        .filter(|error| !shown.iter().any(|s| same_error(s, error)))
+        .collect_vec();
     match errors.as_slice() {
-        [] => None,
+        [] if shown.is_empty() => None,
+        [] => Some(anyhow!(
+            "{} shown above. Log: {}",
+            match shown.len() {
+                1 => "1 error".to_owned(),
+                n => format!("{n} errors"),
+            },
+            log_file.normalized_display()
+        )),
         [single_error] => Some(anyhow!("{single_error}")),
         _ => {
             let error_list = errors
@@ -106,6 +121,19 @@ pub(super) fn log_errors(log_file: &Path) -> Option<anyhow::Error> {
             Some(anyhow!(error_list))
         }
     }
+}
+
+/// Returns true if the line is certainly a build error, to print while Unity builds. Stricter than
+/// [`line_contains_error`], whose patterns also match messages a successful build can log.
+pub(super) fn line_is_build_error(line: &str) -> bool {
+    const BUILD_ERRORS: &[&str] = &[
+        BUILDER_ERROR_PREFIX,
+        "error CS",
+        "Error building Player",
+        "BuildFailedException:",
+    ];
+
+    BUILD_ERRORS.iter().any(|pattern| line.contains(pattern))
 }
 
 /// Returns true if the given line is an error.
@@ -152,6 +180,33 @@ mod tests {
                 "Failed to create output directory",
             ]
         );
+    }
+
+    #[test]
+    fn log_errors_leaves_out_the_errors_already_shown() {
+        let dir = TempDir::new("log-errors-shown");
+        let log_path = dir.path().join("Build.log");
+        fs::write(
+            &log_path,
+            "Assets/A.cs(1,2): error CS0103: a\nAssets/B.cs(1,2): error CS0103: b\n",
+        )
+        .unwrap();
+        let shown = |errors: &[&str]| {
+            let errors: Vec<String> = errors.iter().map(|e| (*e).to_owned()).collect();
+            log_errors(&log_path, &errors).unwrap().to_string()
+        };
+
+        // Not all shown: the rest is listed.
+        assert_eq!(
+            shown(&["Assets/A.cs(1,2): error CS0103: a"]),
+            "Assets/B.cs(1,2): error CS0103: b"
+        );
+        // All shown: only the count and the log.
+        let all = shown(&[
+            "Assets/A.cs(1,2): error CS0103: a",
+            "Assets/B.cs(1,2): error CS0103: b",
+        ]);
+        assert!(all.starts_with("2 errors shown above. Log: "), "{all}");
     }
 
     #[test]

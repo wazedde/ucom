@@ -107,15 +107,6 @@ impl<'a> BuildPlan<'a> {
         self.args.args.as_deref().unwrap_or_default()
     }
 
-    /// Returns true if the Unity log should be shown while building in a new Unity process.
-    pub(super) fn show_log(&self) -> bool {
-        !self.verbosity.is_quiet()
-            && matches!(
-                self.args.mode,
-                BuildMode::Batch | BuildMode::BatchNoGraphics
-            )
-    }
-
     /// Returns the command that builds the project in a new Unity process.
     pub(super) fn batch_command(&self, project: &ProjectPath, editor_exe: &Path) -> Command {
         let mut builder = UnityCommandBuilder::new(editor_exe.to_path_buf())
@@ -229,6 +220,7 @@ fn option_flags(args: &BuildArguments) -> BuildOptionFlags {
             BuildOptions::EnableDeepProfilingSupport,
         ),
         (args.connect_to_host, BuildOptions::ConnectToHost),
+        (args.clean_build_cache, BuildOptions::CleanBuildCache),
     ];
 
     shortcuts
@@ -383,6 +375,14 @@ mod tests {
         assert!(!plan.options.contains(BuildOptions::ShowBuiltPlayer));
         assert!(!plan.options.contains(BuildOptions::None));
         assert_eq!(plan.options.bits(), 1 | 4 | 0x200);
+    }
+
+    #[test]
+    fn clean_cache_sets_the_clean_build_cache_option() {
+        let p = TestProject::new("plan-clean-cache");
+        let plan = p.plan(&["macos", "--clean-cache"]).unwrap();
+        assert_eq!(plan.options.bits(), 0x80);
+        assert!(plan.unsupported_in_editor().is_empty());
     }
 
     #[test]
@@ -550,7 +550,6 @@ mod tests {
         let args = command_args(&plan.batch_command(&p.project, Path::new("Unity")));
 
         assert!(!args.iter().any(|a| a == "-batchmode" || a == "-quit"));
-        assert!(!plan.show_log());
     }
 
     #[test]

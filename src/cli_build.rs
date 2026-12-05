@@ -70,6 +70,14 @@ pub struct BuildArguments {
     #[arg(long = "deep-profiling")]
     pub deep_profiling: bool,
 
+    /// Discard Unity's build cache and rebuild scripts and player data from scratch. Imported
+    /// assets are kept, so nothing is imported again.
+    ///
+    /// Shortcut for '--options CleanBuildCache'. Unlike --clean, which removes folders from the
+    /// output directory after the build.
+    #[arg(long = "clean-cache")]
+    pub clean_build_cache: bool,
+
     /// Make the player attempt to connect back to the Editor instance that built it.
     ///
     /// Shortcut for '--options ConnectToHost'.

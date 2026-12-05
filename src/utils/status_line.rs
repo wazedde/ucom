@@ -101,14 +101,23 @@ impl StatusLine {
         Self { id: Some(id) }
     }
 
-    /// Replaces the message.
+    /// Whether the line is shown: stdout is a terminal and it was asked for.
+    pub const fn is_shown(&self) -> bool {
+        self.id.is_some()
+    }
+
+    /// Replaces the message. An unchanged message is not drawn again.
     pub fn update(&self, msg: impl Display) {
         let Some(id) = self.id else { return };
+        let msg = msg.to_string();
         let mut shown = shown();
         let Some(index) = shown.lines.iter().position(|line| line.id == id) else {
             return;
         };
-        shown.lines[index].msg = msg.to_string();
+        if shown.lines[index].msg == msg {
+            return;
+        }
+        shown.lines[index].msg = msg;
         if index + 1 == shown.lines.len() {
             shown.redraw();
         }
@@ -181,6 +190,15 @@ pub fn eprint_line(msg: impl Display) {
 //
 // Status messages
 //
+
+/// Text indented to the column of status messages, for a line that continues the one above.
+pub struct Indented<T>(pub T);
+
+impl<T: Display> Display for Indented<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{:width$}{}", "", self.0, width = LABEL_PADDING + 1)
+    }
+}
 
 /// Prints a status message, as cargo does: `label` in bold in the colour of `tone`, right-aligned,
 /// then `msg`.

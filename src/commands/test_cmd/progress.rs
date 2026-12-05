@@ -33,8 +33,6 @@ pub struct TestProgress {
     /// How often each test was reported as finished, by full name.
     reported: HashMap<String, usize>,
     printed_any: bool,
-    /// The percentage the progress indicator shows.
-    percent_shown: Option<u8>,
     status: StatusLine,
     indicator: NativeProgressBar,
 }
@@ -67,7 +65,6 @@ impl TestProgress {
             running: None,
             reported: HashMap::new(),
             printed_any: false,
-            percent_shown: None,
             status: StatusLine::new_if(show_status, "Running", initial),
             indicator: NativeProgressBar::with_state(NativeProgressState::Indeterminate),
         }
@@ -150,12 +147,8 @@ impl LogSink for TestProgress {
         }
         if changed {
             self.status.update(self.status_message());
-            let percent = self.percent();
-            if let Some(p) = percent
-                && percent != self.percent_shown
-            {
+            if let Some(p) = self.percent() {
                 self.indicator.update(NativeProgressState::Determinate(p));
-                self.percent_shown = percent;
             }
         }
     }

@@ -18,7 +18,9 @@ use crate::nunit::{TestCase, TestResult, TestRun};
 use crate::style_definitions::{Styled, Tone};
 use crate::unity::ProjectPath;
 use crate::utils::path_ext::PlatformConsistentPathExt;
-use crate::utils::spawn_cmd::{OnCancel, build_command_line, wait_with_log, wait_with_stdout};
+use crate::utils::spawn_cmd::{
+    OnCancel, build_command_line, wait_with_log, wait_with_log_output, wait_with_stdout,
+};
 use crate::utils::status_line::print_status;
 use crate::utils::{ReportedFailure, remove_old_log_file};
 
@@ -66,11 +68,14 @@ pub fn run_tests(arguments: &TestArguments, verbosity: Verbosity) -> anyhow::Res
         ),
         arguments.show_results,
         arguments.is_filtered(),
-        !verbosity.is_quiet(),
+        // Not with --verbose, which prints Unity's log instead.
+        verbosity == Verbosity::Normal,
     );
     // Without a log file to read, as with `-logFile -`, Unity's output goes to the console and
     // there is no live progress; the results come from the report afterwards.
     let tests_result = match &log_file {
+        // With --verbose, Unity's log as it is; the results then come from the report.
+        Some(log_file) if verbosity.is_verbose() => wait_with_log_output(test_command, log_file),
         Some(log_file) => wait_with_log(test_command, log_file, &mut progress),
         None => wait_with_stdout(test_command, OnCancel::Kill),
     };

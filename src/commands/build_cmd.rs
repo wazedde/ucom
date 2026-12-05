@@ -1,6 +1,7 @@
 mod build_log;
 mod editor;
 mod plan;
+mod progress;
 mod script;
 
 use std::fmt::Display;
@@ -19,7 +20,7 @@ use crate::unity::find_unity_editor_process;
 use crate::utils::native_progress::{NativeProgressBar, NativeProgressState};
 use crate::utils::path_ext::PlatformConsistentPathExt;
 use crate::utils::spawn_cmd::{
-    CommandError, OnCancel, build_command_line, wait_with_log_output, wait_with_stdout,
+    CommandError, build_command_line, wait_with_log, wait_with_log_output,
 };
 use crate::utils::status_line::{StatusLine, print_status};
 use crate::utils::warn_non_fatal;
@@ -28,6 +29,7 @@ use crate::utils::remove_old_log_file;
 use build_log::{log_errors, print_build_report};
 use editor::build_via_editor;
 use plan::BuildPlan;
+use progress::BuildProgress;
 use script::inject_build_script;
 
 /// Runs the build command.
@@ -63,23 +65,24 @@ pub fn build_project(arguments: &BuildArguments, verbosity: Verbosity) -> anyhow
         return Ok(());
     }
     print_command_if_verbose(&build_command, verbosity);
-    let build_status = start_build_status("Building", &plan, &setup);
-
-    let _progress_guard = NativeProgressBar::with_state(NativeProgressState::Indeterminate);
+    announce_build("Building", &plan, &setup);
 
     // Removes a temporary build script when dropped, including on Ctrl+C and early returns.
     let injected_script = inject_build_script(&setup.project, plan.args.inject, verbosity)?;
 
     remove_old_log_file(&plan.log_path)?;
 
-    let build_result = if plan.show_log() {
-        wait_with_log_output(build_command, &plan.log_path)
+    // With --verbose, Unity's log as it is; otherwise the progress read from it.
+    let (build_result, summary) = if verbosity.is_verbose() {
+        let _indicator = NativeProgressBar::with_state(NativeProgressState::Indeterminate);
+        (wait_with_log_output(build_command, &plan.log_path), None)
     } else {
-        wait_with_stdout(build_command, OnCancel::Kill)
+        let mut progress = BuildProgress::new(verbosity.is_quiet());
+        let result = wait_with_log(build_command, &plan.log_path, &mut progress);
+        (result, Some(progress.finish()))
     };
 
     drop(injected_script);
-    drop(build_status);
 
     if let Err(e @ CommandError::Cancelled) = build_result {
         return Err(e.into());
@@ -87,11 +90,18 @@ pub fn build_project(arguments: &BuildArguments, verbosity: Verbosity) -> anyhow
 
     finish_build(&plan, &setup, start_time, build_result.is_ok(), |status| {
         print_build_report(&plan.log_path, status);
+        if let Some(summary) = &summary {
+            summary.stage_times.print_slowest(status);
+        }
     });
     build_result.map_err(|e| match e {
         // Unity ran and failed; its log says why, unless it failed before logging an error.
-        // Then its exit code and stderr are all there is.
-        CommandError::Failed { .. } => log_errors(&plan.log_path).unwrap_or_else(|| e.into()),
+        // Then its exit code and stderr are all there is. Errors printed while Unity built are
+        // only counted.
+        CommandError::Failed { .. } => {
+            let shown = summary.as_ref().map_or(&[][..], |s| &s.errors);
+            log_errors(&plan.log_path, shown).unwrap_or_else(|| e.into())
+        }
         // Unity could not be started or waited for, so its log has nothing to say.
         _ => e.into(),
     })
@@ -139,16 +149,26 @@ fn finish_build(
     }
 }
 
+/// Prints the line that announces a build, unless quiet.
+fn announce_build(label: &str, plan: &BuildPlan, setup: &ProjectSetup) {
+    if !plan.verbosity.is_quiet() {
+        print_status(
+            Tone::Info,
+            label,
+            build_description(setup, plan.args.target),
+        );
+    }
+}
+
 /// Announces the start of a build: a status line in quiet mode, otherwise a printed message.
 /// The status line is cleared when the returned value is dropped.
 fn start_build_status(label: &'static str, plan: &BuildPlan, setup: &ProjectSetup) -> StatusLine {
-    let build_text = build_description(setup, plan.args.target);
-
-    let quiet = plan.verbosity.is_quiet();
-    if !quiet {
-        print_status(Tone::Info, label, &build_text);
-    }
-    StatusLine::new_if(quiet, label, &build_text)
+    announce_build(label, plan, setup);
+    StatusLine::new_if(
+        plan.verbosity.is_quiet(),
+        label,
+        build_description(setup, plan.args.target),
+    )
 }
 
 /// Name endings of the folders Unity writes next to a player that must not be shipped.

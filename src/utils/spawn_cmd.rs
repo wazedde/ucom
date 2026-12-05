@@ -124,6 +124,9 @@ const KILL_GRACE_PERIOD: Duration = Duration::from_secs(10);
 pub trait LogSink {
     /// Called with the lines added to the log since the last call, each ending in a newline.
     fn text(&mut self, text: &str);
+
+    /// Called about every 100 ms in which Unity added nothing to the log.
+    fn idle(&mut self) {}
 }
 
 /// Prints the log to stdout.
@@ -316,12 +319,18 @@ fn monitor_log_file(
     stop_logging: &AtomicBool,
     sink: &mut impl LogSink,
 ) -> io::Result<()> {
-    // Wait until the file exists.
-    while !log_file.exists() {
-        if stop_logging.load(Ordering::Acquire) {
+    // Wait until the file exists. Whether Unity has exited is read before looking for the file,
+    // so a file Unity created just before exiting is still read.
+    loop {
+        let unity_exited = stop_logging.load(Ordering::Acquire);
+        if log_file.exists() {
+            break;
+        }
+        if unity_exited {
             // Unity has exited without creating the file, so there is nothing to wait for.
             return Ok(());
         }
+        sink.idle();
         thread::sleep(update_interval);
     }
 
@@ -346,6 +355,8 @@ fn monitor_log_file(
                 text.push('\n');
             }
             sink.text(&text);
+        } else {
+            sink.idle();
         }
 
         if should_stop {

@@ -101,7 +101,8 @@ pub struct Cli {
     #[arg(short = 'q', long, global = true, conflicts_with = "verbose")]
     pub quiet: bool,
 
-    /// Show more detail, such as the Unity command line that ucom runs.
+    /// Show more detail: the Unity command line that ucom runs, and Unity's own log instead of
+    /// the progress of builds and test runs.
     #[arg(short = 'v', long, global = true)]
     pub verbose: bool,
 

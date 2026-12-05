@@ -395,7 +395,7 @@ fn editor_build_error(result: &EditorBuildResult, log_file: Option<&Path>) -> an
         return anyhow!("{}", result.message);
     };
 
-    log_errors(log_path).unwrap_or_else(|| {
+    log_errors(log_path, &[]).unwrap_or_else(|| {
         anyhow!(
             "{}\nSee the build log: {}",
             result.message,

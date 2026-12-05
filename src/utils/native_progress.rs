@@ -1,6 +1,7 @@
 use crossterm::{execute, style::Print};
 use std::io::{IsTerminal, stderr};
 
+#[derive(PartialEq, Eq)]
 pub enum NativeProgressState {
     /// Hides the native progress indicator.
     Hidden,
@@ -71,7 +72,11 @@ impl NativeProgressBar {
         let _ = execute!(stderr(), Print(seq));
     }
 
+    /// Shows `state`. An unchanged state is not written again.
     pub fn update(&mut self, state: NativeProgressState) {
+        if state == self.progress_state {
+            return;
+        }
         self.progress_state = state;
         if self.supports_native_progress {
             Self::write_osc_sequence(&self.progress_state);

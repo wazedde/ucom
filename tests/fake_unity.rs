@@ -33,6 +33,10 @@ const TESTS: &[(&str, fn())] = &[
         batch_build_succeeds_and_removes_the_injected_script,
     ),
     (
+        "batch_build_shows_stages_or_with_verbose_the_log",
+        batch_build_shows_stages_or_with_verbose_the_log,
+    ),
+    (
         "editor_build_succeeds_and_moves_the_log",
         editor_build_succeeds_and_moves_the_log,
     ),
@@ -98,6 +102,31 @@ fn batch_build_succeeds_and_removes_the_injected_script() {
         env.injected_scripts().is_empty(),
         "injected script left behind"
     );
+}
+
+fn batch_build_shows_stages_or_with_verbose_the_log() {
+    let env = TestEnv::new("batch-output");
+    env.install_fake_editor();
+    let build = |extra: &[&str]| {
+        let project = env.project_arg();
+        let mut args = vec!["build", "webgl", "-p", &project];
+        args.extend(extra);
+        let output = env.ucom(&args).env(FAKE_MODE, "batch").output().unwrap();
+        assert_success(&output);
+        stdout(&output)
+    };
+
+    // Not a terminal, so each stage is printed on a line of its own.
+    let out = build(&[]);
+    assert_contains(&out, "             Compiling Scripts\n");
+    assert!(!out.contains("fake unity"), "the log was printed:\n{out}");
+
+    let out = build(&["-v"]);
+    assert_contains(&out, "fake unity");
+    assert_contains(&out, "\nDisplayProgressbar: Compiling Scripts\n");
+
+    let out = build(&["-q"]);
+    assert!(!out.contains("Compiling Scripts"), "{out}");
 }
 
 fn editor_build_succeeds_and_moves_the_log() {
@@ -667,7 +696,17 @@ mod fake {
                     unsafe { libc::signal(libc::SIGINT, libc::SIG_IGN) };
                 }
                 if let Some(log) = arg_after("-logFile") {
-                    let _ = fs::write(&log, format!("fake unity {}\n", args.join(" ")));
+                    // Unity creates the log's folder.
+                    if let Some(dir) = Path::new(&log).parent() {
+                        let _ = fs::create_dir_all(dir);
+                    }
+                    let _ = fs::write(
+                        &log,
+                        format!(
+                            "fake unity {}\nDisplayProgressbar: Compiling Scripts\n",
+                            args.join(" ")
+                        ),
+                    );
                 }
                 announce_started();
                 if mode != "batch" {
