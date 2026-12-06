@@ -10,7 +10,7 @@ use anyhow::{Context, bail};
 use chrono::Local;
 use uuid::Uuid;
 
-use crate::cli_platform::TestTarget;
+use crate::cli_platform::{Platform, TestTarget};
 use crate::cli_test::{ShowResults, TestArguments, TestMode};
 use crate::commands::build_profiles::{
     checked_profile_to_deactivate, deactivate_with_injected_script, print_deactivation,
@@ -23,12 +23,13 @@ use crate::nunit::{TestCase, TestResult, TestRun};
 use crate::style_definitions::{Styled, Tone};
 use crate::unity::ProjectPath;
 use crate::unity::build_profile::BuildProfile;
+use crate::unity::editor_modules::ensure_platform_installed;
 use crate::utils::path_ext::PlatformConsistentPathExt;
 use crate::utils::spawn_cmd::{
     OnCancel, build_command_line, wait_with_log, wait_with_log_output, wait_with_stdout,
 };
 use crate::utils::status_line::print_status;
-use crate::utils::{ReportedFailure, remove_old_log_file};
+use crate::utils::{ReportedFailure, fail_unless_dry_run, remove_old_log_file};
 
 mod progress;
 
@@ -60,6 +61,21 @@ pub fn run_tests(arguments: &TestArguments) -> anyhow::Result<()> {
         .transpose()?;
     if let Some(profile) = &profile {
         ensure_profile_fits(arguments.platform, profile)?;
+    }
+    let target = match &profile {
+        Some(profile) => profile.build_target.platform(),
+        None => Some(arguments.build_target()),
+    };
+    if let Some(target) = target {
+        fail_unless_dry_run(
+            arguments.dry_run,
+            ensure_platform_installed(
+                setup.unity_version,
+                target,
+                profile.as_ref(),
+                "run tests for",
+            ),
+        )?;
     }
     let deactivation = checked_profile_to_deactivate(
         &setup,
@@ -314,6 +330,11 @@ impl TestArguments {
             .any(|flag| self.unity_flag(flag).is_some())
     }
 
+    /// The platform Unity runs the tests with, without a build profile.
+    fn build_target(&self) -> Platform {
+        self.target.unwrap_or(self.platform.default_build_target())
+    }
+
     fn build_cmd(
         &self,
         project: &ProjectPath,
@@ -331,10 +352,7 @@ impl TestArguments {
             .add_arg(self.platform.test_platform())
             .batch_mode(self.mode == TestMode::Batch);
 
-        builder = builder.with_profile_or_target(
-            profile,
-            self.target.unwrap_or(self.platform.default_build_target()),
-        );
+        builder = builder.with_profile_or_target(profile, self.build_target());
 
         // Add forget project path flag if needed
         if self.forget_project_path {

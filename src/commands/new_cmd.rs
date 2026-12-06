@@ -12,7 +12,9 @@ use crate::commands::release_issue::report_version_issues;
 use crate::commands::unity_command_builder::{UnityCommandBuilder, execute_unity_command};
 use crate::style_definitions::Styled;
 use crate::templates::UnityTemplateFile;
+use crate::unity::editor_modules::ensure_platform_installed;
 use crate::unity::installations::Installations;
+use crate::utils::fail_unless_dry_run;
 use crate::utils::path_ext::PlatformConsistentPathExt;
 use crate::utils::spawn_cmd::build_command_line;
 use crate::utils::status_line::StatusLine;
@@ -34,6 +36,12 @@ pub fn new_project(arguments: NewArguments) -> anyhow::Result<()> {
     if templates.iter().any(|t| t.is_builder_script()) {
         // Checked before the project is created, so an unsupported version leaves nothing behind.
         ensure_builder_supports(version)?;
+    }
+    if let Some(target) = arguments.target {
+        fail_unless_dry_run(
+            arguments.dry_run,
+            ensure_platform_installed(version, target, None, "create the project for"),
+        )?;
     }
 
     let editor_exe = version.editor_executable_path()?;

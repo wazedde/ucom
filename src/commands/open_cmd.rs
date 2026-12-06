@@ -7,7 +7,9 @@ use crate::commands::project_setup::ProjectSetup;
 use crate::commands::release_issue::report_version_issues;
 use crate::commands::unity_command_builder::{UnityCommandBuilder, execute_unity_command};
 use crate::unity::VersionPattern;
+use crate::unity::editor_modules::ensure_platform_installed;
 use crate::unity::installations::Installations;
+use crate::utils::fail_unless_dry_run;
 use crate::utils::path_ext::PlatformConsistentPathExt;
 use crate::utils::spawn_cmd::build_command_line;
 
@@ -38,6 +40,21 @@ pub fn open_project(arguments: OpenArguments) -> anyhow::Result<()> {
         .as_deref()
         .map(|value| requested_profile(project, open_unity_version, value))
         .transpose()?;
+    let target = match &profile {
+        Some(profile) => profile.build_target.platform(),
+        None => arguments.target,
+    };
+    if let Some(target) = target {
+        fail_unless_dry_run(
+            arguments.dry_run,
+            ensure_platform_installed(
+                open_unity_version,
+                target,
+                profile.as_ref(),
+                "open the project for",
+            ),
+        )?;
+    }
 
     // Without --target the project opens as it is, with the profile that is active, if any.
     // (--profile and --target conflict.)

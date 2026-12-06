@@ -88,8 +88,8 @@ const TESTS: &[(&str, fn())] = &[
         failed_build_reports_the_errors_in_its_result,
     ),
     (
-        "build_for_a_platform_without_its_module_is_refused",
-        build_for_a_platform_without_its_module_is_refused,
+        "a_platform_without_its_module_is_refused",
+        a_platform_without_its_module_is_refused,
     ),
     (
         "build_with_a_profile_passes_it_to_unity",
@@ -159,9 +159,9 @@ fn batch_build_succeeds_and_removes_the_injected_script() {
     );
 }
 
-/// A platform whose module the editor does not have is refused before Unity is started; a dry
-/// run only warns.
-fn build_for_a_platform_without_its_module_is_refused() {
+/// A platform whose module the editor does not have is refused before Unity is started, for a
+/// build, tests and opening the project; a dry run only warns.
+fn a_platform_without_its_module_is_refused() {
     let env = TestEnv::new("no-module");
     env.install_fake_editor();
     let build = |extra: &[&str]| {
@@ -183,6 +183,30 @@ fn build_for_a_platform_without_its_module_is_refused() {
     let output = build(&["-n"]);
     assert_success(&output);
     assert_contains(&stderr(&output), "Android Build Support");
+
+    let project = env.project_arg();
+    let new_dir = env.path_arg("NewGame");
+    for args in [
+        &["test", "android", "-p", &project][..],
+        &["test", "editmode", "-t", "android", "-p", &project],
+        &["open", "-t", "android", "-p", &project, "--wait"],
+        &[
+            "new",
+            "-u",
+            UNITY_VERSION,
+            "-t",
+            "android",
+            &new_dir,
+            "--no-git",
+        ],
+    ] {
+        let output = env.ucom(args).env(FAKE_MODE, "open").output().unwrap();
+        assert!(!output.status.success(), "{args:?}: {}", describe(&output));
+        assert_contains(
+            &stderr(&output),
+            "Android Build Support module is not installed",
+        );
+    }
 }
 
 fn batch_build_shows_stages_or_with_verbose_the_log() {

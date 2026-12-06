@@ -8,7 +8,11 @@ use std::path::Path;
 use itertools::Itertools;
 use serde::Deserialize;
 
+use anyhow::bail;
+
 use crate::cli_platform::Platform;
+use crate::unity::Version;
+use crate::unity::build_profile::BuildProfile;
 
 /// The platforms an installed editor can build for and the processor it runs on.
 pub struct EditorModules {
@@ -79,6 +83,37 @@ impl EditorModules {
         let name = hub_name(platform);
         self.platforms.iter().any(|p| p.name == name)
     }
+}
+
+/// Returns an error if the editor of `version` does not have the module for `platform`, before
+/// Unity starts with it: Unity would otherwise fall back to the editor's own platform, or fail a
+/// player build, without saying why. `action` is what was asked, such as `build for`. Nothing is
+/// refused if the editor is not in the editor directory, which leaves nothing to read, or for a
+/// dedicated server build profile, whose server module ucom does not count as the platform's.
+pub fn ensure_platform_installed(
+    version: Version,
+    platform: Platform,
+    profile: Option<&BuildProfile>,
+    action: &str,
+) -> anyhow::Result<()> {
+    if profile.is_some_and(|p| p.dedicated_server) {
+        return Ok(());
+    }
+    let Some(editor_dir) = version.editor_dir().ok().filter(|d| d.is_dir()) else {
+        return Ok(());
+    };
+    if EditorModules::read(&editor_dir).can_build(platform) {
+        return Ok(());
+    }
+    let profile = profile
+        .map(|p| format!(" (build profile '{}')", p.name))
+        .unwrap_or_default();
+    bail!(
+        "Unity {version} cannot {action} {}{profile}: the {} Build Support module is not \
+         installed. Add it in Unity Hub.",
+        hub_name(platform),
+        module_name(platform)
+    )
 }
 
 /// The platform's name in the name of the module `platform` builds with (`Mac` in `Mac Build
