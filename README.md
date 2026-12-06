@@ -103,7 +103,6 @@ not expand them.
 
 ```bash
 ucom add builder                                   # Add build script (required for builds)
-ucom add builder-menu                              # Add Editor menu integration
 ucom add gitignore                                 # Add Unity .gitignore
 ucom add gitattributes                             # Add Git LFS attributes
 ```
@@ -352,7 +351,8 @@ Most commands have short aliases:
 - Git required for `ucom new` with version control
 - iOS builds export Xcode project but don't compile it
 - Editor IPC builds require `UnityBuilder.cs` in project
-- The build script (`UnityBuilder.cs`, `EditorMenu.cs`) requires Unity 2021.3 or newer; `build`, `add builder`, `add builder-menu` and `new --add builder-menu` refuse older versions
+- The build script (`UnityBuilder.cs`) requires Unity 2021.3 or newer; `build`, `add builder` and `new --add builder` refuse
+  older versions
 - A `UnityBuilder.cs` in the project that is older than ucom's must be updated (`ucom add builder --force`) before ucom
   builds with it
 

@@ -17,7 +17,7 @@ use std::{env, fs, panic, thread};
 /// Selects the fake's behaviour; see [`fake::run`].
 const FAKE_MODE: &str = "UCOM_FAKE_UNITY";
 
-/// The Unity version of the test projects. It must be supported by the builder scripts.
+/// The Unity version of the test projects. It must be supported by the builder script.
 const UNITY_VERSION: &str = "6000.0.1f1";
 
 /// The development build profile of `test-projects/unity6`, added by `TestEnv::add_build_profile`.

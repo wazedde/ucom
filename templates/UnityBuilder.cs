@@ -44,17 +44,16 @@ namespace Ucom
         private const string ResultFileArg = "--ucom-result-file"; // Where Build() writes its ResultFile.
         private const string BuildProfileArg = "--ucom-build-profile"; // The asset path of the build profile to build with.
 
-        // The supported build targets: their directory in Builds/ and the extension of the build output.
-        // A null extension means the output is a directory.
-        private static readonly Dictionary<BuildTarget, (string Dir, string Extension)> Targets = new()
+        // The supported build targets and the extension of their build output; null for a directory.
+        private static readonly Dictionary<BuildTarget, string> Extensions = new()
         {
-            [BuildTarget.StandaloneWindows] = ("Win", ".exe"),
-            [BuildTarget.StandaloneWindows64] = ("Win64", ".exe"),
-            [BuildTarget.StandaloneOSX] = ("OSXUniversal", ".app"),
-            [BuildTarget.StandaloneLinux64] = ("Linux64", ".x86_64"),
-            [BuildTarget.Android] = ("Android", ".apk"),
-            [BuildTarget.iOS] = ("iOS", null),
-            [BuildTarget.WebGL] = ("WebGL", null),
+            [BuildTarget.StandaloneWindows] = ".exe",
+            [BuildTarget.StandaloneWindows64] = ".exe",
+            [BuildTarget.StandaloneOSX] = ".app",
+            [BuildTarget.StandaloneLinux64] = ".x86_64",
+            [BuildTarget.Android] = ".apk",
+            [BuildTarget.iOS] = null,
+            [BuildTarget.WebGL] = null,
         };
 
         /// <summary>Called by ucom to build in a new Unity process.</summary>
@@ -128,33 +127,6 @@ namespace Ucom
             BuildPlayer(path, scenes, active, buildProfile, options, extraScriptingDefines, preBuildArgs, result);
         }
 
-        /// <summary>Builds the application for the <see cref="EditorUserBuildSettings.activeBuildTarget"/>.</summary>
-        /// <param name="locationPathName">The path where the application will be built.</param>
-        /// <param name="scenes">The scenes to include in the build</param>
-        /// <param name="options">The build options.</param>
-        /// <param name="extraScriptingDefines">Extra scripting defines for the player.</param>
-        /// <param name="preBuildArgs">The --pre-build-args string, for the build callbacks (UCOM_PRE_BUILD_ARGS).</param>
-        /// <returns><c>true</c> if the build succeeded; <c>false</c> otherwise.</returns>
-        public static bool Build(string locationPathName,
-            string[] scenes,
-            BuildOptions options = BuildOptions.None,
-            string[] extraScriptingDefines = null,
-            string preBuildArgs = "")
-        {
-            var result = new ResultFile();
-            FailOnException(result,
-                () => BuildPlayer(locationPathName,
-                    scenes,
-                    EditorUserBuildSettings.activeBuildTarget,
-                    null,
-                    options,
-                    extraScriptingDefines,
-                    preBuildArgs,
-                    result));
-            LogFailures(result);
-            return result.status == "success";
-        }
-
         /// <summary>Called by ucom to deactivate a build profile left active in the project.</summary>
         /// <remarks>The scripts recompile with the changed defines, so ucom builds in a later Unity run.</remarks>
         [UsedImplicitly]
@@ -214,7 +186,7 @@ namespace Ucom
 #if UNITY_6000_0_OR_NEWER
             buildProfile is BuildProfile profile ? EnabledScenePaths(profile.GetScenesForBuild()) :
 #endif
-            GetActiveScenes();
+            EnabledScenePaths(EditorBuildSettings.scenes);
 
         /// <summary>Runs <paramref name="build"/>; an exception fails the result.</summary>
         internal static void FailOnException(ResultFile result, Action build)
@@ -364,7 +336,7 @@ namespace Ucom
 
         /// <summary>Tries to get the build location: <paramref name="buildRootPath"/> plus the app file name.</summary>
         /// <returns>True if the build target is supported; False otherwise.</returns>
-        public static bool TryGetBuildLocationPath(string buildRootPath,
+        internal static bool TryGetBuildLocationPath(string buildRootPath,
             string appName,
             BuildTarget buildTarget,
             out string fullOutputPath)
@@ -376,9 +348,9 @@ namespace Ucom
 
         /// <summary>Tries to get the app file name, without characters that are invalid in file names.</summary>
         /// <returns>True if the build target is supported; False otherwise.</returns>
-        public static bool TryGetAppFileName(string appName, BuildTarget buildTarget, out string fileName)
+        private static bool TryGetAppFileName(string appName, BuildTarget buildTarget, out string fileName)
         {
-            if (!Targets.TryGetValue(buildTarget, out var target))
+            if (!Extensions.TryGetValue(buildTarget, out var extension))
             {
                 Log($"[Builder] Error: '{buildTarget}' build target not supported.", LogType.Error);
                 fileName = null;
@@ -386,60 +358,29 @@ namespace Ucom
             }
 
             fileName = string.Join("_", appName.Split(Path.GetInvalidFileNameChars()));
-            fileName = target.Extension != null
-                ? fileName + target.Extension
+            fileName = extension != null
+                ? fileName + extension
                 : string.Join("_", fileName.Split(Path.GetInvalidPathChars())).Replace(" ", "_");
             return true;
         }
 
-        /// <summary>Returns the paths of the active scenes in the build settings.</summary>
-        [JetBrains.Annotations.NotNull]
-        public static string[] GetActiveScenes() => EnabledScenePaths(EditorBuildSettings.scenes);
-
         /// <summary>Returns the paths of the enabled scenes among <paramref name="scenes"/>.</summary>
-        internal static string[] EnabledScenePaths(IEnumerable<EditorBuildSettingsScene> scenes) =>
+        private static string[] EnabledScenePaths(IEnumerable<EditorBuildSettingsScene> scenes) =>
             scenes.Where(scene => scene.enabled).Select(scene => scene.path).ToArray();
 
-        /// <summary>Tries to get <c>Builds/&lt;type&gt;/&lt;target&gt;</c> for the active build target.</summary>
-        /// <returns>True if current build target is supported; False otherwise.</returns>
-        public static bool TryGetDefaultBuildOutputPath(out string outputPath,
-            OutputType outputTypeType = OutputType.Release)
-        {
-            outputPath = Targets.TryGetValue(EditorUserBuildSettings.activeBuildTarget, out var target)
-                ? Path.Combine(GetBuildsDirectoryPath(), outputTypeType.ToString(), target.Dir)
-                : null;
-            return outputPath != null;
-        }
-
-        /// <summary>Returns the project root path.</summary>
-        public static string GetProjectRootPath() => new DirectoryInfo(Application.dataPath).Parent?.FullName;
-
-        /// <summary>Returns the builds directory path.</summary>
-        public static string GetBuildsDirectoryPath() => Path.Combine(GetProjectRootPath(), "Builds");
-
         /// <summary>Logs a message to the Unity console without the stack trace.</summary>
-        public static void Log(string message, LogType logType = LogType.Log) =>
+        internal static void Log(string message, LogType logType = LogType.Log) =>
             // The message is an argument, not the format string: it can contain braces (paths, exceptions).
             Debug.LogFormat(logType, LogOption.NoStacktrace, null, "{0}", message);
 
         /// <summary>Tries to get the value of the specified argument (the next argument in the array).</summary>
         /// <returns>True if the argument was found; False otherwise.</returns>
-        public static bool TryGetArgValue(this string[] source, string arg, out string value)
+        private static bool TryGetArgValue(this string[] source, string arg, out string value)
         {
             var index = Array.IndexOf(source, arg);
             value = index >= 0 && index < source.Length - 1 ? source[index + 1] : null;
             return value != null;
         }
-    }
-
-    /// <summary>Names the Builds subdirectory for a build; it does not change the build itself.</summary>
-    public enum OutputType
-    {
-        /// <summary>Builds to <c>Builds/Release</c>.</summary>
-        Release,
-
-        /// <summary>Builds to <c>Builds/Debug</c>.</summary>
-        Debug,
     }
 
     /// <summary>Runs ucom's command files, so ucom can build in an already open Unity editor.</summary>

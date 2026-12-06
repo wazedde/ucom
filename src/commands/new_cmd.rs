@@ -91,9 +91,8 @@ pub fn new_project(arguments: NewArguments) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The templates given with `--add`, each once and in order. `builder-menu` brings `builder` with
-/// it. Files that Git setup writes anyway (`gitignore`, and `gitattributes` with `--lfs`) are
-/// left to it.
+/// The templates given with `--add`, each once and in order. Files that Git setup writes anyway
+/// (`gitignore`, and `gitattributes` with `--lfs`) are left to it.
 ///
 /// With Git, `gitattributes` needs `--lfs`: its rules only work once Git LFS is set up, which
 /// `--lfs` does.
@@ -112,16 +111,12 @@ fn templates_to_add(arguments: &NewArguments) -> anyhow::Result<Vec<UnityTemplat
     let written_by_git = |template| match template {
         UnityTemplateFile::GitIgnore => !arguments.no_git,
         UnityTemplateFile::GitAttributes => arguments.include_lfs,
-        UnityTemplateFile::Builder | UnityTemplateFile::BuilderMenu => false,
+        UnityTemplateFile::Builder => false,
     };
     let mut templates = Vec::new();
     for &template in &arguments.templates {
-        let required =
-            (template == UnityTemplateFile::BuilderMenu).then_some(UnityTemplateFile::Builder);
-        for template in required.into_iter().chain([template]) {
-            if !written_by_git(template) && !templates.contains(&template) {
-                templates.push(template);
-            }
+        if !written_by_git(template) && !templates.contains(&template) {
+            templates.push(template);
         }
     }
     Ok(templates)
@@ -190,7 +185,7 @@ fn git_init(
 mod tests {
     use super::*;
     use crate::cli::{Cli, Command};
-    use UnityTemplateFile::{Builder, BuilderMenu, GitAttributes, GitIgnore};
+    use UnityTemplateFile::{Builder, GitAttributes, GitIgnore};
     use clap::Parser;
 
     fn templates(extra: &[&str]) -> Vec<UnityTemplateFile> {
@@ -202,17 +197,10 @@ mod tests {
     }
 
     #[test]
-    fn builder_menu_brings_the_builder_and_each_template_is_added_once() {
+    fn each_template_is_added_once() {
         assert_eq!(
-            templates(&[
-                "--add",
-                "builder-menu",
-                "--add",
-                "builder",
-                "--add",
-                "builder-menu"
-            ]),
-            [Builder, BuilderMenu]
+            templates(&["--add", "builder", "--add", "builder"]),
+            [Builder]
         );
     }
 

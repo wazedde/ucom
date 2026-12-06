@@ -6,8 +6,6 @@ use clap::ValueEnum;
 pub enum UnityTemplateFile {
     /// Adds 'UnityBuilder.cs', a C# script for automating builds via the command line and enabling editor IPC.
     Builder,
-    /// Adds 'EditorMenu.cs', which includes the 'Builder' functionality and adds build commands to the Unity Editor menu.
-    BuilderMenu,
     /// Adds a standard '.gitignore' file tailored for Unity projects.
     #[value(name = "gitignore")]
     GitIgnore,
@@ -23,9 +21,9 @@ pub struct TemplateAsset {
 }
 
 impl UnityTemplateFile {
-    /// Whether this is one of the builder scripts, which need a supported Unity version.
+    /// Whether this is the builder script, which needs a supported Unity version.
     pub const fn is_builder_script(self) -> bool {
-        matches!(self, Self::Builder | Self::BuilderMenu)
+        matches!(self, Self::Builder)
     }
 
     pub const fn as_asset(self) -> TemplateAsset {
@@ -33,10 +31,6 @@ impl UnityTemplateFile {
             Self::Builder => TemplateAsset {
                 filename: "UnityBuilder.cs",
                 content: include_str!("../templates/UnityBuilder.cs"),
-            },
-            Self::BuilderMenu => TemplateAsset {
-                filename: "EditorMenu.cs",
-                content: include_str!("../templates/EditorMenu.cs"),
             },
             Self::GitIgnore => TemplateAsset {
                 filename: ".gitignore",

@@ -13,7 +13,6 @@ pub struct AddArguments {
     pub project: ProjectArg,
 
     /// Overwrite the target file if it already exists in the project directory.
-    /// For builder-menu, this also overwrites the builder script it requires.
     #[arg(short = 'f', long, conflicts_with = "print")]
     pub force: bool,
 

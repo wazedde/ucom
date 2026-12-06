@@ -12,8 +12,8 @@ use std::path::PathBuf;
 /// scripts in.
 pub const PERSISTENT_BUILD_SCRIPT_ROOT: &str = "Assets/Plugins/Ucom/Editor";
 
-/// The oldest Unity version (major, minor) that the builder scripts (`UnityBuilder.cs` and
-/// `EditorMenu.cs`) support. Keep in sync with their `#if UNITY_2021_3_OR_NEWER` guards.
+/// The oldest Unity version (major, minor) that the builder script (`UnityBuilder.cs`) supports.
+/// Keep in sync with its `#if UNITY_2021_3_OR_NEWER` guard.
 const MIN_BUILDER_VERSION: (Major, Minor) = (2021, 3);
 
 /// The version of the builder script that this ucom comes with: `ScriptVersion` in
@@ -24,7 +24,7 @@ const MIN_BUILDER_VERSION: (Major, Minor) = (2021, 3);
 /// Scripts without a `ScriptVersion` count as version 0, so they are refused.
 pub const BUILDER_SCRIPT_VERSION: u32 = 1;
 
-/// Returns an error if the builder scripts do not support the project's Unity version.
+/// Returns an error if the builder script does not support the project's Unity version.
 pub fn ensure_builder_supports(unity_version: Version) -> anyhow::Result<()> {
     let (major, minor) = MIN_BUILDER_VERSION;
     if (unity_version.major, unity_version.minor) < MIN_BUILDER_VERSION {
