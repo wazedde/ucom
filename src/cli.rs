@@ -113,6 +113,7 @@ pub const HELP_STYLES: Styles = Styles::styled()
     .usage(AnsiColor::Green.on_default().bold())
     .literal(AnsiColor::Cyan.on_default().bold())
     .placeholder(AnsiColor::Cyan.on_default())
+    .context_value(AnsiColor::Cyan.on_default().bold())
     .error(AnsiColor::Red.on_default().bold())
     .valid(AnsiColor::Cyan.on_default().bold())
     .invalid(AnsiColor::Yellow.on_default().bold());
@@ -127,7 +128,13 @@ pub struct Cli {
     /// When to use colour. 'auto' colours a terminal unless the NO_COLOR environment variable is
     /// set, and also a pipe or file when CLICOLOR_FORCE is set. 'always' and 'never' ignore both
     /// variables.
-    #[arg(long, value_name = "WHEN", default_value = "auto", global = true)]
+    #[arg(
+        long,
+        value_name = "WHEN",
+        default_value = "auto",
+        global = true,
+        ignore_case = true
+    )]
     pub color: ColorChoice,
 
     #[command(subcommand)]
@@ -195,7 +202,7 @@ pub enum Command {
     /// 'ucom completions zsh > ~/.zfunc/_ucom'. See the README for other shells.
     Completions {
         /// The shell to write the script for.
-        #[arg(value_name = "SHELL")]
+        #[arg(value_name = "SHELL", ignore_case = true)]
         shell: clap_complete::Shell,
     },
 }

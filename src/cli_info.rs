@@ -15,7 +15,7 @@ pub struct InfoArguments {
     pub recursive: bool,
 
     /// Set the level of detail for displaying package information.
-    #[arg(long, default_value = "custom", env = ENV_PACKAGE_LEVEL)]
+    #[arg(long, default_value = "custom", env = ENV_PACKAGE_LEVEL, ignore_case = true)]
     pub packages: PackagesInfoLevel,
 
     /// Generate a Markdown report with available updates.

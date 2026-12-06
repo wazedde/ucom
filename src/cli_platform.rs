@@ -93,7 +93,7 @@ impl Platform {
     /// ucom can build for.
     pub fn buildable() -> impl TypedValueParser<Value = Self> {
         let values = Self::possible_values(|p| p.build_script_target().is_some(), Self::build_help);
-        PossibleValuesParser::new(values).try_map(|name| Self::from_str(&name, false))
+        PossibleValuesParser::new(values).try_map(|name| Self::from_str(&name, true))
     }
 
     /// The help for a platform in `build`, where it differs from the general one.
@@ -197,10 +197,10 @@ impl TestTarget {
         let players =
             Platform::possible_values(|p| p.test_platform().is_some(), Platform::test_help);
         PossibleValuesParser::new(modes.into_iter().chain(players)).try_map(|name| {
-            match name.as_str() {
+            match name.to_ascii_lowercase().as_str() {
                 "editmode" => Ok(Self::EditMode),
                 "playmode" => Ok(Self::PlayMode),
-                platform => Platform::from_str(platform, false)
+                platform => Platform::from_str(platform, true)
                     .ok()
                     .and_then(TestPlayer::new)
                     .map(Self::Player)

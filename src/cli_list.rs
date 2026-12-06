@@ -4,18 +4,19 @@ use strum::Display;
 use crate::unity::VersionPattern;
 
 #[derive(Args)]
+#[command(group(clap::ArgGroup::new("list_type").multiple(false)))]
 pub struct ListArguments {
     /// List the installed versions with their update status: the available updates for each,
     /// or that it is up to date.
-    #[arg(short = 's', long, conflicts_with_all = ["latest", "available"])]
+    #[arg(short = 's', long, group = "list_type")]
     pub status: bool,
 
     /// List the latest available version of each major.minor release series.
-    #[arg(short = 'l', long, conflicts_with = "available")]
+    #[arg(short = 'l', long, group = "list_type")]
     pub latest: bool,
 
     /// List all available Unity versions from the release data.
-    #[arg(short = 'a', long)]
+    #[arg(short = 'a', long, group = "list_type")]
     pub available: bool,
 
     /// Filter versions by a version or pattern (e.g., '2022.3', '2022.3.5f1', '2022.3.*', '202*').

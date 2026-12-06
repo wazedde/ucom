@@ -428,11 +428,12 @@ mod tests {
     fn every_build_option_accepts_its_kebab_case_name() {
         use clap::ValueEnum;
 
+        // Case is ignored, as '--options' does, so one-word names need no alias.
         assert_eq!(kebab_case("CompressWithLz4HC"), "compress-with-lz4-hc");
         for option in BuildOptions::value_variants() {
             let kebab = kebab_case(&format!("{option:?}"));
             assert_eq!(
-                BuildOptions::from_str(&kebab, false).ok(),
+                BuildOptions::from_str(&kebab, true).ok(),
                 Some(*option),
                 "no alias {kebab:?} for {option:?}"
             );

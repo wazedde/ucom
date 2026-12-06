@@ -6,7 +6,7 @@ use crate::templates::UnityTemplateFile;
 #[derive(Args)]
 pub struct AddArguments {
     /// Select the helper script or configuration file template to add.
-    #[arg(value_enum)]
+    #[arg(value_enum, ignore_case = true)]
     pub template: UnityTemplateFile,
 
     #[command(flatten)]

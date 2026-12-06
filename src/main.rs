@@ -86,8 +86,7 @@ fn main() -> ExitCode {
 /// With `--color auto`, clap follows `NO_COLOR` and `CLICOLOR_FORCE` as ucom does. It also turns
 /// colour off for `CLICOLOR=0` and `TERM=dumb`, which ucom's own output does not.
 fn parse_cli() -> Cli {
-    let mut command =
-        help_style::with_highlighted_help(Cli::command(), *cli::HELP_STYLES.get_literal());
+    let mut command = help_style::with_highlighted_help(Cli::command(), &cli::HELP_STYLES);
     if let Some(choice) = color_choice_in(std::env::args_os().skip(1)) {
         command = command.color(choice);
     }
@@ -113,7 +112,7 @@ fn color_choice_in(args: impl IntoIterator<Item = OsString>) -> Option<ColorChoi
             arg.strip_prefix("--color=").map(ToOwned::to_owned)
         };
         if let Some(value) = value {
-            choice = ColorChoice::from_str(&value, false).ok();
+            choice = ColorChoice::from_str(&value, true).ok();
         }
     }
     choice
@@ -352,6 +351,59 @@ mod tests {
         assert!(parse(&["info", "-v"]).is_err());
         assert!(parse(&["updates", "-v"]).is_err());
         assert!(parse(&["list", "-q"]).is_err());
+    }
+
+    #[test]
+    fn values_are_case_insensitive() {
+        use clap::Parser;
+        let parses = |args: &[&str]| Cli::try_parse_from(["ucom"].iter().chain(args)).is_ok();
+
+        assert!(parses(&[
+            "build",
+            "WebGL",
+            "-O",
+            "development,allowdebugging"
+        ]));
+        assert!(parses(&[
+            "build",
+            "webgl",
+            "--mode",
+            "Editor",
+            "--inject",
+            "Persistent"
+        ]));
+        assert!(parses(&[
+            "test",
+            "EditMode",
+            "-t",
+            "Android",
+            "--results",
+            "Errors"
+        ]));
+        assert!(parses(&["test", "MacOS"]));
+        assert!(parses(&["list", "--color", "Never"]));
+        assert!(!parses(&["build", "webgl2"]));
+    }
+
+    #[test]
+    fn every_argument_with_fixed_values_ignores_case() {
+        fn check(command: &clap::Command, path: &str) {
+            for arg in command.get_arguments() {
+                if !arg.get_possible_values().is_empty() {
+                    assert!(
+                        arg.is_ignore_case_set(),
+                        "'{path}' {}: add ignore_case = true",
+                        arg.get_id()
+                    );
+                }
+            }
+            for sub in command.get_subcommands() {
+                check(sub, &format!("{path} {}", sub.get_name()));
+            }
+        }
+        let mut command = Cli::command();
+        command.build();
+        check(&command, "ucom");
     }
 
     #[test]

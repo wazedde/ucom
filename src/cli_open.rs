@@ -16,7 +16,7 @@ pub struct OpenArguments {
     pub upgrade_version: Option<Option<VersionPattern>>, // Outer Option: present?, Inner Option: value provided?
 
     /// Set the active build target.
-    #[arg(short = 't', long, value_name = "NAME")]
+    #[arg(short = 't', long, value_name = "NAME", ignore_case = true)]
     pub target: Option<Platform>,
 
     /// Wait for the Unity editor process to exit before the command returns.

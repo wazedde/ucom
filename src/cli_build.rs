@@ -7,13 +7,17 @@ use crate::cli_platform::Platform;
 use serde::Serialize;
 use strum::AsRefStr;
 
+/// The help heading of the Unity `BuildOptions` flags and their shortcuts.
+const UNITY_BUILD_OPTIONS: &str = "Unity Build Options";
+
 #[derive(Args, Debug)]
 pub struct BuildArguments {
     /// Target platform to build the project for (e.g., win64, android, webgl).
     #[arg(
         value_name = "PLATFORM",
         value_parser = Platform::buildable(),
-        env = crate::cli::ENV_BUILD_TARGET
+        env = crate::cli::ENV_BUILD_TARGET,
+        ignore_case = true,
     )]
     pub target: Platform,
 
@@ -34,37 +38,41 @@ pub struct BuildArguments {
     /// Automatically run the built player after a successful build.
     ///
     /// Shortcut for '--options AutoRunPlayer'.
-    #[arg(long = "run")]
+    #[arg(long = "run", help_heading = UNITY_BUILD_OPTIONS)]
     pub run_player: bool,
 
     /// Create a development build (enables debugging symbols, profiler connection).
     ///
     /// Shortcut for '--options Development'.
-    #[arg(short = 'd', long = "development")]
+    #[arg(
+        short = 'd',
+        long = "development",
+        help_heading = UNITY_BUILD_OPTIONS
+    )]
     pub development_build: bool,
 
     /// Show the output folder in the file explorer after a successful build (Windows/macOS).
     ///
     /// Shortcut for '--options ShowBuiltPlayer'.
-    #[arg(long = "show")]
+    #[arg(long = "show", help_heading = UNITY_BUILD_OPTIONS)]
     pub show_built_player: bool,
 
     /// Allow the built player to be debugged remotely.
     ///
     /// Shortcut for '--options AllowDebugging'.
-    #[arg(long = "allow-debugging")]
+    #[arg(long = "allow-debugging", help_heading = UNITY_BUILD_OPTIONS)]
     pub allow_debugging: bool,
 
     /// Build the player with profiling enabled and automatically connect to the editor.
     ///
     /// Shortcut for '--options ConnectWithProfiler'.
-    #[arg(long = "profiling")]
+    #[arg(long = "profiling", help_heading = UNITY_BUILD_OPTIONS)]
     pub connect_with_profiler: bool,
 
     /// Enable deep profiling support in the player (requires --profiling to be useful).
     ///
     /// Shortcut for '--options EnableDeepProfilingSupport'.
-    #[arg(long = "deep-profiling")]
+    #[arg(long = "deep-profiling", help_heading = UNITY_BUILD_OPTIONS)]
     pub deep_profiling: bool,
 
     /// Discard Unity's build cache and rebuild scripts and player data from scratch. Imported
@@ -72,13 +80,13 @@ pub struct BuildArguments {
     ///
     /// Shortcut for '--options CleanBuildCache'. Unlike --clean, which removes folders from the
     /// output directory after the build.
-    #[arg(long = "clean-cache")]
+    #[arg(long = "clean-cache", help_heading = UNITY_BUILD_OPTIONS)]
     pub clean_build_cache: bool,
 
     /// Make the player attempt to connect back to the Editor instance that built it.
     ///
     /// Shortcut for '--options ConnectToHost'.
-    #[arg(long = "connect-host")]
+    #[arg(long = "connect-host", help_heading = UNITY_BUILD_OPTIONS)]
     pub connect_to_host: bool,
 
     /// Set specific Unity BuildOptions flags, comma-separated or repeated
@@ -90,7 +98,9 @@ pub struct BuildArguments {
         long = "options",
         value_name = "OPTION",
         value_delimiter = ',',
-        default_value = "None"
+        default_value = "None",
+        ignore_case = true,
+        help_heading = UNITY_BUILD_OPTIONS
     )]
     pub build_options: Vec<BuildOptions>,
 
@@ -111,7 +121,12 @@ pub struct BuildArguments {
     ///
     /// Does not apply when the project is open in the Unity editor; building via the editor
     /// requires the persistent build script.
-    #[arg(long, value_name = "METHOD", default_value = "auto")]
+    #[arg(
+        long,
+        value_name = "METHOD",
+        default_value = "auto",
+        ignore_case = true
+    )]
     pub inject: InjectAction,
 
     /// How ucom starts Unity for the build [default: batch].
@@ -121,7 +136,7 @@ pub struct BuildArguments {
     ///
     /// With a window ('editor', 'editor-quit'), Unity does not build a project whose scripts do
     /// not compile: it opens in Safe Mode, and ucom waits until the editor is closed.
-    #[arg(long, value_name = "MODE")]
+    #[arg(long, value_name = "MODE", ignore_case = true)]
     pub mode: Option<BuildMode>,
 
     /// Redirect Unity's build log output to a specific file path.
@@ -216,17 +231,16 @@ pub enum BuildScriptTarget {
 
 /// Flags corresponding to UnityEditor.BuildOptions, controlling build characteristics.
 ///
-/// The values are Unity's own `BuildOptions` names (`-O ShowBuiltPlayer`). The kebab-case names
-/// (`show-built-player`), clap's default, are accepted as hidden aliases.
+/// The values are Unity's own `BuildOptions` names (`-O ShowBuiltPlayer`), in any case. The
+/// kebab-case names of longer ones (`show-built-player`), clap's default, are accepted as hidden
+/// aliases.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, ValueEnum)]
 #[value(rename_all = "verbatim")]
 pub enum BuildOptions {
     /// Perform a default build with no special options.
-    #[value(alias = "none")]
     None = 0,
 
     /// Build a development version with debug symbols and profiler capabilities.
-    #[value(alias = "development")]
     Development = 1,
 
     /// Automatically run the built player after the build finishes.

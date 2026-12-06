@@ -24,7 +24,7 @@ pub struct NewArguments {
     pub project_dir: PathBuf,
 
     /// Set the initial active build target for the new project (e.g., win64, android).
-    #[arg(short = 't', long, value_name = "NAME")]
+    #[arg(short = 't', long, value_name = "NAME", ignore_case = true)]
     pub target: Option<Platform>,
 
     /// Add a template file to the new project, as 'ucom add' does. Repeat it for more files
@@ -32,7 +32,7 @@ pub struct NewArguments {
     ///
     /// 'builder-menu' also adds 'builder'. Git setup adds 'gitignore' (and 'gitattributes' with
     /// --lfs) without this option. With Git, 'gitattributes' needs --lfs.
-    #[arg(long = "add", value_name = "TEMPLATE", value_enum)]
+    #[arg(long = "add", value_name = "TEMPLATE", value_enum, ignore_case = true)]
     pub templates: Vec<UnityTemplateFile>,
 
     /// Initialize a Git repository, configure Git LFS, and add a Unity-specific '.gitattributes' file.
