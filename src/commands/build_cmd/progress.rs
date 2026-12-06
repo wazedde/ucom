@@ -21,6 +21,7 @@ const WAITING_FOR_EDITOR: &str = "Waiting for the editor";
 
 /// Stages of a build in Unity with a window, from the lines Unity logs as it starts them.
 const SWITCHING_PLATFORM: &str = "Switching platform";
+const SWITCHING_PROFILE: &str = "Switching build profile";
 const BUILDING_PLAYER: &str = "Building player";
 
 /// How long the name of the last finished step is shown when no other step follows.
@@ -446,6 +447,8 @@ fn window_stage(line: &str) -> Option<&'static str> {
         Some(BUILDING_PLAYER)
     } else if line.contains("Requested script compilation because: Switching to platform") {
         Some(SWITCHING_PLATFORM)
+    } else if line.starts_with("[Builder] Switching build profile") {
+        Some(SWITCHING_PROFILE)
     } else {
         None
     }
@@ -663,6 +666,11 @@ mod tests {
         let mut printed = String::new();
         assert_eq!(p.status_message(p.stage_started), WAITING_FOR_EDITOR);
         p.line(
+            "[Builder] Switching build profile from none to 'Assets/Profiles/macOS.asset'",
+            &mut printed,
+        );
+        assert_eq!(p.stage.as_deref(), Some(SWITCHING_PROFILE));
+        p.line(
             "[ScriptCompilation] Requested script compilation because: Switching to platform MacStandaloneSupport:2",
             &mut printed,
         );
@@ -672,7 +680,10 @@ mod tests {
         p.line("[ 1/4  0s] CopyFiles a.dll", &mut printed);
         assert_eq!(p.status_message(p.stage_started), "Building player [1/4]");
         let stages: Vec<&str> = printed.lines().map(str::trim).collect();
-        assert_eq!(stages, [SWITCHING_PLATFORM, BUILDING_PLAYER]);
+        assert_eq!(
+            stages,
+            [SWITCHING_PROFILE, SWITCHING_PLATFORM, BUILDING_PLAYER]
+        );
     }
 
     #[test]

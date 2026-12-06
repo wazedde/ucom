@@ -136,18 +136,6 @@ impl<'a> BuildPlan<'a> {
         }
     }
 
-    /// Returns an error if the build uses a build profile, which a build in the open editor cannot
-    /// do yet.
-    pub(super) fn ensure_open_editor_allows_profile(&self) -> anyhow::Result<()> {
-        if self.profile.is_some() {
-            bail!(
-                "Building with --profile in the open Unity editor is not supported yet. Close the \
-                 editor to build in a new Unity process."
-            );
-        }
-        Ok(())
-    }
-
     /// Returns the build target as the name of `UnityEditor.BuildTarget`.
     pub(super) const fn script_target(&self) -> BuildScriptTarget {
         self.script_target

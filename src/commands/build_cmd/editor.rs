@@ -27,7 +27,9 @@ use crate::utils::{cancel, write_atomic};
 /// Builds the project in the Unity editor that already has it open, using file-based IPC.
 ///
 /// The caller has checked that the open editor can build as the arguments ask (`--mode`), and
-/// that the build script is installed. `--inject` does not apply here. Unity arguments after
+/// that the build script is installed, and the build profile rules (`ensure_open_editor_profile`).
+/// `--inject` does not apply here. With `--force`, the editor switches to the requested profile,
+/// or deactivates one that the build does not ask for. Unity arguments after
 /// `--` cannot be sent to the editor, which a warning says.
 pub(super) fn build_via_editor(
     plan: &BuildPlan,
@@ -58,6 +60,11 @@ pub(super) fn build_via_editor(
         force_play_mode_exit: plan.args.force,
         wait_for_compilation: plan.args.force,
         pre_build_args: plan.args.pre_build_args.clone().unwrap_or_default(),
+        build_profile: plan
+            .profile
+            .as_ref()
+            .map(|p| p.path.clone())
+            .unwrap_or_default(),
     };
     let command_json = serde_json::to_string_pretty(&command).context(
         "Failed to create the build command for the Unity editor; are all paths valid UTF-8?",
@@ -240,11 +247,16 @@ struct EditorCommand {
     log_path: PathBuf,
     build_options: i32,
     development_build: bool,
+    /// Also allows switching the build profile: to `build_profile`, or deactivating one when the
+    /// build asks for none.
     force_platform_switch: bool,
     force_play_mode_exit: bool,
     wait_for_compilation: bool,
     /// Passed to the `[UcomPreProcessBuild]` method, as `--ucom-pre-build-args` is for batch builds.
     pre_build_args: String,
+    /// The asset path of the build profile to build with; empty for none. With
+    /// `force_platform_switch` the editor makes it the active one (or deactivates the active one).
+    build_profile: String,
 }
 
 /// The commands the editor command watcher understands.
@@ -286,6 +298,7 @@ mod tests {
             force_play_mode_exit: false,
             wait_for_compilation: true,
             pre_build_args: "1.2.3".to_string(),
+            build_profile: "Assets/Profiles/macOS Development.asset".to_string(),
         };
 
         let json = serde_json::to_value(&command).unwrap();
@@ -301,6 +314,10 @@ mod tests {
         assert_eq!(json["development_build"], true);
         assert_eq!(json["wait_for_compilation"], true);
         assert_eq!(json["pre_build_args"], "1.2.3");
+        assert_eq!(
+            json["build_profile"],
+            "Assets/Profiles/macOS Development.asset"
+        );
     }
 
     #[test]

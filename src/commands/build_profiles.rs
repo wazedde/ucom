@@ -5,7 +5,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use anyhow::bail;
+use anyhow::{anyhow, bail};
 
 use crate::cli::Verbosity;
 use crate::cli_build::InjectAction;
@@ -57,22 +57,34 @@ impl fmt::Display for ActiveProfile {
     }
 }
 
-/// The build profile still active in the project, if there is one. Before Unity 6 there are no
-/// build profiles, so nothing is read. If the project's build settings cannot be read, warns and
-/// returns `None`.
-fn leftover_profile(setup: &ProjectSetup) -> Option<ActiveProfile> {
+impl ActiveProfile {
+    /// The active profile with `guid`, looked up in the project's `Assets`.
+    fn find(project: &ProjectPath, guid: String) -> Self {
+        let profile = find_build_profiles(project)
+            .into_iter()
+            .find(|p| p.guid.as_deref() == Some(guid.as_str()));
+        Self { profile, guid }
+    }
+}
+
+/// The project's active build settings, or `None` if they are unknown. Before Unity 6 there are no
+/// build profiles, so nothing is read. If the settings cannot be read, warns.
+fn active_settings(setup: &ProjectSetup) -> Option<ActiveBuildSettings> {
     if !setup.unity_version.supports_build_profiles() {
         return None;
     }
-    let settings = ActiveBuildSettings::read(&setup.project).unwrap_or_else(|e| {
+    ActiveBuildSettings::read(&setup.project).unwrap_or_else(|e| {
         warn_non_fatal!("{e:#}; not checked whether a build profile is active");
         None
-    })?;
-    let guid = settings.build_profile?;
-    let profile = find_build_profiles(&setup.project)
-        .into_iter()
-        .find(|p| p.guid.as_deref() == Some(guid.as_str()));
-    Some(ActiveProfile { profile, guid })
+    })
+}
+
+/// The error for a build profile still active in a command without --profile.
+fn still_active(active: &ActiveProfile) -> anyhow::Error {
+    anyhow!(
+        "The build profile {active} is still active in the project, so it would decide the \
+         platform and scripting defines. Use --profile, or add --force to deactivate it first."
+    )
 }
 
 /// The leftover profile rule: a command without --profile (`requested`) must not run with a
@@ -88,12 +100,45 @@ pub(super) fn profile_to_deactivate(
     if requested.is_some() {
         return Ok(None);
     }
-    match leftover_profile(setup) {
-        Some(active) if !force => bail!(
-            "The build profile {active} is still active in the project, so it would decide the \
-             platform and scripting defines. Use --profile, or add --force to deactivate it first."
-        ),
+    let leftover = active_settings(setup)
+        .and_then(|s| s.build_profile)
+        .map(|guid| ActiveProfile::find(&setup.project, guid));
+    match leftover {
+        Some(active) if !force => Err(still_active(&active)),
         leftover => Ok(leftover),
+    }
+}
+
+/// The build profile rules for a build in the open Unity editor, which switches profiles itself
+/// with `force`: without it, the active profile must be the requested one (`requested`), or
+/// none without --profile. Nothing is refused if the active profile is unknown.
+pub(super) fn ensure_open_editor_profile(
+    setup: &ProjectSetup,
+    requested: Option<&BuildProfile>,
+    force: bool,
+) -> anyhow::Result<()> {
+    if force {
+        return Ok(());
+    }
+    let Some(settings) = active_settings(setup) else {
+        return Ok(());
+    };
+    // Only an error needs the active profile's name, and so the walk through Assets.
+    match (requested, settings.build_profile) {
+        (None, None) => Ok(()),
+        (Some(p), Some(guid)) if p.guid.as_deref() == Some(guid.as_str()) => Ok(()),
+        (None, Some(guid)) => Err(still_active(&ActiveProfile::find(&setup.project, guid))),
+        (Some(p), active) => bail!(
+            "The open Unity editor has {}, not '{}'. Add --force to switch to it.",
+            active.map_or_else(
+                || "no build profile active".to_owned(),
+                |guid| format!(
+                    "the build profile {} active",
+                    ActiveProfile::find(&setup.project, guid)
+                )
+            ),
+            p.name
+        ),
     }
 }
 

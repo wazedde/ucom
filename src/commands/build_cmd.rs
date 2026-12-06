@@ -30,7 +30,8 @@ use crate::utils::status_line::print_status;
 use crate::utils::{fail_unless_dry_run, warn_non_fatal};
 
 use crate::commands::build_profiles::{
-    deactivate, print_deactivation, profile_suffix, profile_to_deactivate, requested_profile,
+    deactivate, ensure_open_editor_profile, print_deactivation, profile_suffix,
+    profile_to_deactivate, requested_profile,
 };
 use crate::utils::remove_old_log_file;
 use editor::build_via_editor;
@@ -57,7 +58,10 @@ pub fn build_project(arguments: &BuildArguments) -> anyhow::Result<()> {
     let editor_pid = find_unity_editor_process(&setup.project);
     if editor_pid.is_some() {
         plan.ensure_open_editor_allows_mode()?;
-        fail_unless_dry_run(plan.args.dry_run, plan.ensure_open_editor_allows_profile())?;
+        fail_unless_dry_run(
+            plan.args.dry_run,
+            ensure_open_editor_profile(&setup, plan.profile.as_ref(), plan.args.force),
+        )?;
     }
 
     // Every build runs the builder script. A dry run still shows what would be run.

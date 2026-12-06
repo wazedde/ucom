@@ -14,6 +14,7 @@ using System.Text;
 using JetBrains.Annotations;
 using UnityEditor;
 using UnityEditor.Build.Reporting;
+using UnityEditor.Compilation;
 #if UNITY_6000_0_OR_NEWER
 using UnityEditor.Build.Profile;
 #endif
@@ -103,29 +104,18 @@ namespace Ucom
 
             // ucom starts Unity with -activeBuildProfile, so the profile is active and the scripts compiled with it.
             Object buildProfile = null;
-            string[] scenes = null;
             if (args.TryGetArgValue(BuildProfileArg, out var profilePath))
             {
-#if UNITY_6000_0_OR_NEWER
-                var profile = AssetDatabase.LoadAssetAtPath<BuildProfile>(profilePath);
-                if (profile == null)
-                    Fail($"Build profile '{profilePath}' could not be loaded.");
-                else if (BuildProfile.GetActiveBuildProfile() != profile)
+                if (!TryLoadBuildProfile(profilePath, out buildProfile, out var profileError))
+                    Fail(profileError);
+                else if (ActiveBuildProfile() != buildProfile)
                     Fail($"Build profile '{profilePath}' is not the active build profile.");
-                else
-                {
-                    buildProfile = profile;
-                    scenes = EnabledScenePaths(profile.GetScenesForBuild());
-                }
-#else
-                Fail("Build profiles require Unity 6 or newer.");
-#endif
             }
 
             if (result.status == "failed")
                 return;
 
-            scenes ??= GetActiveScenes();
+            var scenes = ScenesToBuild(buildProfile);
             if (!TryGetBuildLocationPath(outputDirectory, Application.productName, active, out var path))
             {
                 SetFailed(result, builderLines, "BUILD_FAILED", $"Build target '{active}' is not supported for building.");
@@ -178,15 +168,62 @@ namespace Ucom
         [UsedImplicitly]
         public static void DeactivateBuildProfile()
         {
-#if UNITY_6000_0_OR_NEWER
-            var profile = BuildProfile.GetActiveBuildProfile();
-            if (profile == null)
-                return;
-
-            BuildProfile.SetActiveBuildProfile(null);
-            Log($"[Builder] Deactivated build profile '{AssetDatabase.GetAssetPath(profile)}'.");
-#endif
+            if (ActiveBuildProfile() != null)
+                SwitchBuildProfile(null);
         }
+
+        /// <summary>Makes <paramref name="profile"/> the active build profile, or deactivates the active one for <c>null</c>.</summary>
+        /// <returns><c>true</c> if it is active afterwards.</returns>
+        internal static bool SwitchBuildProfile(Object profile)
+        {
+#if UNITY_6000_0_OR_NEWER
+            // ucom shows this line as a progress stage.
+            Log($"[Builder] Switching build profile from {DescribeProfile(ActiveBuildProfile())} to {DescribeProfile(profile)}");
+            BuildProfile.SetActiveBuildProfile(profile as BuildProfile);
+            // Unity notices the changed scripting defines only at an asset refresh of its own, which an editor in
+            // the background leaves until it gets the focus; a build would run before that. (AssetDatabase.Refresh
+            // does not notice them.)
+            CompilationPipeline.RequestScriptCompilation();
+#endif
+            return ActiveBuildProfile() == profile;
+        }
+
+        /// <summary>Loads the build profile at the asset path <paramref name="path"/>.</summary>
+        /// <returns><c>false</c>, with an error message, if it does not load or the Unity version has no build profiles.</returns>
+        internal static bool TryLoadBuildProfile(string path, out Object profile, out string error)
+        {
+            profile = null;
+            error = null;
+#if UNITY_6000_0_OR_NEWER
+            profile = AssetDatabase.LoadAssetAtPath<BuildProfile>(path);
+            if (profile != null)
+                return true;
+
+            error = $"Build profile '{path}' could not be loaded.";
+#else
+            error = "Build profiles require Unity 6 or newer.";
+#endif
+            return false;
+        }
+
+        /// <summary>The active build profile, or <c>null</c> if there is none (always before Unity 6).</summary>
+        internal static Object ActiveBuildProfile() =>
+#if UNITY_6000_0_OR_NEWER
+            BuildProfile.GetActiveBuildProfile();
+#else
+            null;
+#endif
+
+        /// <summary>Describes a build profile for messages: its asset path in quotes, or "none".</summary>
+        internal static string DescribeProfile(Object profile) =>
+            profile == null ? "none" : $"'{AssetDatabase.GetAssetPath(profile)}'";
+
+        /// <summary>The scenes to build: those of <paramref name="buildProfile"/>, or the active scenes without one.</summary>
+        internal static string[] ScenesToBuild(Object buildProfile) =>
+#if UNITY_6000_0_OR_NEWER
+            buildProfile is BuildProfile profile ? EnabledScenePaths(profile.GetScenesForBuild()) :
+#endif
+            GetActiveScenes();
 
         /// <summary>Runs <paramref name="build"/>, an exception failing the result, then logs the "[Builder]" lines.</summary>
         private static void BuildAndLog(ResultFile result, StringBuilder builderLines, Action build)
@@ -415,7 +452,7 @@ namespace Ucom
         public static string[] GetActiveScenes() => EnabledScenePaths(EditorBuildSettings.scenes);
 
         /// <summary>Returns the paths of the enabled scenes among <paramref name="scenes"/>.</summary>
-        private static string[] EnabledScenePaths(IEnumerable<EditorBuildSettingsScene> scenes) =>
+        internal static string[] EnabledScenePaths(IEnumerable<EditorBuildSettingsScene> scenes) =>
             scenes.Where(scene => scene.enabled).Select(scene => scene.path).ToArray();
 
         /// <summary>Tries to get <c>Builds/&lt;type&gt;/&lt;target&gt;</c> for the active build target.</summary>
@@ -716,17 +753,22 @@ namespace Ucom
             if (EditorApplication.isCompiling && cmd.wait_for_compilation)
                 return true;
 
-            return cmd.force_platform_switch && SwitchingPlatform(cmd);
+            return cmd.force_platform_switch && Switching(cmd);
         }
 
-        /// <summary>Switches to the command's platform if needed; true while the build has to wait for the switch.</summary>
+        /// <summary>
+        /// Switches to the command's build profile and platform if needed; true while the build has to wait for the
+        /// switch.
+        /// </summary>
         /// <remarks>
         /// The build runs on a later poll, after the domain reload that follows the switch. In the same call as the
         /// switch, the build would run editor code (build callbacks, the UcomPreProcessBuild method) compiled for the
-        /// old platform, and Unity would not reload the domain afterwards either. A switch that cannot be made is
-        /// left to ValidateAndBuild, which reports it.
+        /// old platform or scripting defines, and Unity would not reload the domain afterwards either. A command
+        /// with a build profile gets that profile active, which brings its platform; a command without one gets
+        /// the active profile deactivated, and then its platform. A switch that cannot be made is left to
+        /// ValidateAndBuild, which reports it.
         /// </remarks>
-        private static bool SwitchingPlatform(CommandFile cmd)
+        private static bool Switching(CommandFile cmd)
         {
             if (SwitchedAt.TryGetValue(cmd.uuid, out var switchedAt))
                 return EditorApplication.isCompiling
@@ -734,19 +776,43 @@ namespace Ucom
 
             if (EditorApplication.isPlaying || EditorApplication.isCompiling
                 || !Enum.TryParse(cmd.platform, out BuildTarget target)
-                || target == EditorUserBuildSettings.activeBuildTarget)
+                || !TryGetCommandProfile(cmd, out var profile, out _))
                 return false;
 
-            if (!UnityBuilder.IsTargetInstalled(target))
+            // A profile for a platform that is not installed is left to ValidateAndBuild, which reports it.
+            var switchProfile = UnityBuilder.ActiveBuildProfile() != profile
+                                && (profile == null || UnityBuilder.IsTargetInstalled(target));
+            if (!switchProfile && !NeedsPlatformSwitch(profile, target))
                 return false;
 
             // Before the switch, so that ucom shows it and the build log includes it.
             StartBuildLog(cmd, out _, out _);
-            if (!EditorUserBuildSettings.SwitchActiveBuildTarget(BuildPipeline.GetBuildTargetGroup(target), target))
+            if (switchProfile && !UnityBuilder.SwitchBuildProfile(profile))
+                return false;
+
+            // Deactivating a profile returns to the platform it was for, which need not be the command's. After a
+            // profile switch the command waits for the compilation it requested, also if this switch fails.
+            var platformSwitched = NeedsPlatformSwitch(profile, target)
+                                   && EditorUserBuildSettings.SwitchActiveBuildTarget(BuildPipeline.GetBuildTargetGroup(target), target);
+            if (!switchProfile && !platformSwitched)
                 return false;
 
             SwitchedAt[cmd.uuid] = EditorApplication.timeSinceStartup;
             return true;
+        }
+
+        /// <summary>True if a command without a build profile needs a platform switch that can be made.</summary>
+        private static bool NeedsPlatformSwitch(Object profile, BuildTarget target) =>
+            profile == null && target != EditorUserBuildSettings.activeBuildTarget && UnityBuilder.IsTargetInstalled(target);
+
+        /// <summary>The build profile the command builds with, or <c>null</c> for none.</summary>
+        /// <returns><c>false</c>, with an error message, if the command's profile does not load.</returns>
+        private static bool TryGetCommandProfile(CommandFile cmd, out Object profile, out string error)
+        {
+            profile = null;
+            error = null;
+            return string.IsNullOrEmpty(cmd.build_profile)
+                   || UnityBuilder.TryLoadBuildProfile(cmd.build_profile, out profile, out error);
         }
 
         private static void ProcessBuildCommand(CommandFile cmd)
@@ -788,8 +854,28 @@ namespace Ucom
                 return;
             }
 
+            if (!TryGetCommandProfile(cmd, out var profile, out var profileError))
+            {
+                WriteErrorResult(cmd.uuid, "INVALID_PROFILE", profileError);
+                return;
+            }
+
+            // ucom has checked the active profile, so this is a switch that failed (with --force, MustWait has
+            // tried it) or a change in the editor since.
+            var activeProfile = UnityBuilder.ActiveBuildProfile();
+            if (activeProfile != profile)
+            {
+                WriteErrorResult(cmd.uuid,
+                    "PROFILE_MISMATCH",
+                    profile != null && !UnityBuilder.IsTargetInstalled(target)
+                        ? UnityBuilder.NotInstalledMessage(target)
+                        : $"The active build profile in the editor is {UnityBuilder.DescribeProfile(activeProfile)}, not {UnityBuilder.DescribeProfile(profile)}.");
+                return;
+            }
+
+            // With a profile, the profile decides the platform.
             var active = EditorUserBuildSettings.activeBuildTarget;
-            if (target != active && !cmd.force_platform_switch)
+            if (profile == null && target != active && !cmd.force_platform_switch)
             {
                 WriteErrorResult(cmd.uuid,
                     "PLATFORM_MISMATCH",
@@ -798,7 +884,7 @@ namespace Ucom
             }
 
             // With --force, MustWait has switched already, so the switch failed.
-            if (target != active)
+            if (profile == null && target != active)
             {
                 WriteErrorResult(cmd.uuid,
                     "PLATFORM_SWITCH_FAILED",
@@ -808,7 +894,7 @@ namespace Ucom
                 return;
             }
 
-            ExecuteBuild(cmd, target);
+            ExecuteBuild(cmd, active);
         }
 
         private static void ExecuteBuild(CommandFile cmd, BuildTarget target)
@@ -842,7 +928,7 @@ namespace Ucom
             WriteResult(result);
         }
 
-        /// <summary>Builds for the active platform, filling in <paramref name="result"/>.</summary>
+        /// <summary>Builds for the active platform and build profile (ValidateAndBuild has checked them), filling in <paramref name="result"/>.</summary>
         /// <param name="builderLines">Receives the "[Builder]" lines for the log: errors and the build report.</param>
         private static void Build(CommandFile cmd, BuildTarget target, ResultFile result, StringBuilder builderLines)
         {
@@ -853,10 +939,11 @@ namespace Ucom
             }
 
             // The log file is left out of the report: ucom prints its path once it has moved the log into place.
+            var buildProfile = UnityBuilder.ActiveBuildProfile();
             UnityBuilder.BuildPlayer(path,
-                UnityBuilder.GetActiveScenes(),
+                UnityBuilder.ScenesToBuild(buildProfile),
                 target,
-                null,
+                buildProfile,
                 (BuildOptions)cmd.build_options,
                 null,
                 cmd.pre_build_args,
@@ -1005,6 +1092,7 @@ namespace Ucom
         public bool force_play_mode_exit;
         public bool wait_for_compilation;
         public string pre_build_args;
+        public string build_profile; // Asset path; empty for none.
     }
 
     // Written when the editor starts a build command (StartedFile in build_cmd/editor.rs): the log ucom follows meanwhile.

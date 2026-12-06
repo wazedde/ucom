@@ -51,6 +51,10 @@ const TESTS: &[(&str, fn())] = &[
         editor_build_succeeds_and_moves_the_log,
     ),
     (
+        "an_open_editor_gets_the_build_profile",
+        an_open_editor_gets_the_build_profile,
+    ),
+    (
         "test_run_reports_each_test_once",
         test_run_reports_each_test_once,
     ),
@@ -508,6 +512,53 @@ fn editor_build_succeeds_and_moves_the_log() {
         "IPC files left behind: {:?}",
         env.ipc_files()
     );
+}
+
+/// A build in the open editor follows the build profile rules before anything is sent, and
+/// sends the requested profile. (The fake editor does not switch profiles.)
+fn an_open_editor_gets_the_build_profile() {
+    let env = TestEnv::new("editor-profile");
+    env.add_builder();
+    env.add_build_profile();
+    let settings = env.leave_profile_active();
+    let editor = env.start_fake_editor("editor");
+    let build = |args: &[&str]| {
+        let project = env.project_arg();
+        let mut all = vec!["build"];
+        all.extend(args);
+        all.extend(["-p", &project]);
+        env.ucom(&all).output().unwrap()
+    };
+    let build_log = || fs::read_to_string(env.project().join("Logs/Build-OSXUniversal.log"));
+
+    // The active profile: no --force needed.
+    let output = build(&["--profile", "macos development"]);
+    assert_success(&output);
+    assert_contains(&stdout(&output), "via editor");
+    assert_contains(&build_log().unwrap(), &format!("profile '{PROFILE_PATH}'"));
+    fs::remove_file(env.project().join("Logs/Build-OSXUniversal.log")).unwrap();
+
+    // The leftover profile is refused before a command is sent; a dry run only warns.
+    let output = build(&["macos"]);
+    assert!(!output.status.success(), "{}", describe(&output));
+    assert_contains(&stderr(&output), "'macOS Development'");
+    assert!(env.ipc_files().is_empty(), "{:?}", env.ipc_files());
+    let output = build(&["macos", "-n"]);
+    assert_success(&output);
+    assert_contains(&stderr(&output), "--force");
+    assert_contains(&stdout(&output), "\"build_profile\": \"\"");
+
+    // With --force the editor gets the command, and deactivates the profile.
+    let output = build(&["macos", "--force"]);
+    assert_success(&output);
+    assert_contains(&build_log().unwrap(), "profile ''");
+
+    // A profile that is not the active one needs --force too.
+    fs::write(&settings, SETTINGS_WITHOUT_PROFILE).unwrap();
+    let output = build(&["--profile", "macos development"]);
+    drop(editor);
+    assert!(!output.status.success(), "{}", describe(&output));
+    assert_contains(&stderr(&output), "no build profile active");
 }
 
 /// Runs `ucom test editmode` against the fake in `mode`, and checks that each test is
@@ -1238,6 +1289,7 @@ mod fake {
             let log_path = command["log_path"].as_str().unwrap();
             let output_path = command["output_path"].as_str().unwrap();
             let platform = command["platform"].as_str().unwrap();
+            let profile = command["build_profile"].as_str().unwrap();
 
             // As UnityBuilder.cs: the build has started, and is logged from here on.
             let (log_file, log_start) = match editor_log {
@@ -1268,7 +1320,9 @@ mod fake {
             }
             fs::write(
                 log_path,
-                format!("fake editor build\n{build_lines}[Builder] Build succeeded.\n"),
+                format!(
+                    "fake editor build, profile '{profile}'\n{build_lines}[Builder] Build succeeded.\n"
+                ),
             )
             .unwrap();
             fs::create_dir_all(&results).unwrap();

@@ -157,15 +157,16 @@ pub struct BuildArguments {
     #[arg(short = 'n', long)]
     pub dry_run: bool,
 
-    /// Allow disruptive operations: switching platforms or exiting Play Mode in an open editor,
-    /// and deactivating a build profile left active in the project.
+    /// Allow disruptive operations: switching platforms or build profiles or exiting Play Mode in
+    /// an open editor, and deactivating a build profile left active in the project.
     ///
     /// When the Unity editor is already open, this permits ucom to switch build platforms (which
-    /// triggers asset reimport) or exit Play Mode when necessary to perform the build.
+    /// triggers asset reimport) or build profiles, or exit Play Mode when necessary to perform the
+    /// build.
     ///
     /// Without --profile, a build profile that is still active in the project would decide the
     /// build's platform and scripting defines; ucom refuses to build then. With --force, ucom
-    /// first runs Unity once to deactivate it.
+    /// first deactivates it: in a Unity run of its own, or in the open editor.
     #[arg(short = 'f', long)]
     pub force: bool,
 
