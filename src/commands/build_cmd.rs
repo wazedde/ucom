@@ -14,7 +14,6 @@ use std::time::Instant;
 use anyhow::{Context, anyhow};
 use uuid::Uuid;
 
-use crate::cli::Verbosity;
 use crate::cli_build::{BuildArguments, BuildMode, InjectAction};
 use crate::commands::builder_script::{
     ensure_builder_current, ensure_builder_installed, ensure_builder_supports,
@@ -42,10 +41,11 @@ use result::{BuildResult, PollIntervals, Waited, report_build_result, wait_for_r
 use script::inject_build_script;
 
 /// Runs the build command.
-pub fn build_project(arguments: &BuildArguments, verbosity: Verbosity) -> anyhow::Result<()> {
+pub fn build_project(arguments: &BuildArguments) -> anyhow::Result<()> {
     let start_time = Instant::now();
     let setup = ProjectSetup::new(&arguments.project.dir)?;
-    let plan = BuildPlan::new(arguments, &setup.project, verbosity)?;
+    let plan = BuildPlan::new(arguments, &setup.project)?;
+    let verbosity = plan.verbosity;
 
     let editor_pid = find_unity_editor_process(&setup.project);
     if editor_pid.is_some() {

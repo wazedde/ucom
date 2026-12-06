@@ -173,7 +173,6 @@ fn format_error(error: &anyhow::Error, style: impl Fn(&str) -> String) -> String
 }
 
 fn run(cli: Cli) -> anyhow::Result<()> {
-    let verbosity = cli.verbosity();
     let Some(command) = cli.command else {
         return Ok(());
     };
@@ -190,31 +189,25 @@ fn run(cli: Cli) -> anyhow::Result<()> {
         }) => install(&arguments, UpdatePolicy::Incremental)
             .context("Cannot install the Unity version"),
 
-        Command::Info(arguments) => {
-            project_info(&arguments, verbosity).context("Cannot show project info")
-        }
+        Command::Info(arguments) => project_info(&arguments).context("Cannot show project info"),
 
         Command::Updates(arguments) => find_project_updates(&arguments, UpdatePolicy::Incremental)
             .context("Cannot show Unity updates for the project"),
 
-        Command::Run(settings) => run_unity(settings, verbosity).context("Cannot run Unity"),
+        Command::Run(settings) => run_unity(settings).context("Cannot run Unity"),
 
         Command::New(settings) => {
-            new_project(settings, verbosity).context("Cannot create the new Unity project")
+            new_project(settings).context("Cannot create the new Unity project")
         }
 
-        Command::Open(settings) => {
-            open_project(settings, verbosity).context("Cannot open the Unity project")
-        }
+        Command::Open(settings) => open_project(settings).context("Cannot open the Unity project"),
 
-        Command::Build(settings) => {
-            build_project(&settings, verbosity).context("Cannot build the project")
-        }
+        Command::Build(settings) => build_project(&settings).context("Cannot build the project"),
 
-        Command::Test(settings) => run_tests(&settings, verbosity).context("Cannot run tests"),
+        Command::Test(settings) => run_tests(&settings).context("Cannot run tests"),
 
         Command::Add(arguments) => {
-            add_to_project(&arguments, verbosity).context("Cannot add the file to the project")
+            add_to_project(&arguments).context("Cannot add the file to the project")
         }
 
         Command::Cache(arguments) => manage_cache(&arguments),
@@ -329,20 +322,36 @@ mod tests {
     }
 
     #[test]
-    fn quiet_and_verbose_are_global_and_exclusive() {
+    fn quiet_and_verbose_only_where_they_apply() {
         use crate::cli::Verbosity;
         use clap::Parser;
+        let parse = |args: &[&str]| Cli::try_parse_from(["ucom"].iter().chain(args));
         let verbosity = |args: &[&str]| {
-            Cli::try_parse_from(["ucom"].iter().chain(args)).map(|cli| cli.verbosity())
+            parse(args).map(|cli| match cli.command {
+                Some(Command::Test(arguments)) => arguments.output.verbosity(),
+                Some(Command::Build(arguments)) => arguments.output.verbosity(),
+                Some(Command::Info(arguments)) => arguments.output.verbosity(),
+                _ => panic!("not a command with verbosity flags"),
+            })
         };
 
-        assert_eq!(verbosity(&["list"]).unwrap(), Verbosity::Normal);
-        assert_eq!(verbosity(&["-q", "list"]).unwrap(), Verbosity::Quiet);
+        assert_eq!(verbosity(&["test", "editmode"]).unwrap(), Verbosity::Normal);
         assert_eq!(
             verbosity(&["test", "editmode", "-v"]).unwrap(),
             Verbosity::Verbose
         );
+        assert_eq!(
+            verbosity(&["build", "webgl", "-q"]).unwrap(),
+            Verbosity::Quiet
+        );
         assert!(verbosity(&["build", "webgl", "-q", "-v"]).is_err());
+        assert_eq!(verbosity(&["info", "-q"]).unwrap(), Verbosity::Quiet);
+
+        // Not before the command, and not on commands they would not change.
+        assert!(parse(&["-q", "build", "webgl"]).is_err());
+        assert!(parse(&["info", "-v"]).is_err());
+        assert!(parse(&["updates", "-v"]).is_err());
+        assert!(parse(&["list", "-q"]).is_err());
     }
 
     #[test]

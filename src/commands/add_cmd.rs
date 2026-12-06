@@ -1,6 +1,5 @@
 use anyhow::bail;
 
-use crate::cli::Verbosity;
 use crate::cli_add::AddArguments;
 use crate::commands::builder_script::ensure_builder_supports;
 use crate::commands::output::INDENT;
@@ -10,7 +9,8 @@ use crate::unity::project::ProjectPath;
 use crate::utils::path_ext::PlatformConsistentPathExt;
 use crate::utils::warn_non_fatal;
 
-pub fn add_to_project(args: &AddArguments, verbosity: Verbosity) -> anyhow::Result<()> {
+pub fn add_to_project(args: &AddArguments) -> anyhow::Result<()> {
+    let verbosity = args.output.verbosity();
     if args.print {
         println!("{}", args.template.as_asset().content);
         return Ok(());

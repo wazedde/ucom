@@ -24,7 +24,8 @@ use yansi::Paint;
 const FIRST_PACKAGE_MANAGER_MAJOR: u16 = 2018;
 
 /// Shows project information.
-pub fn project_info(arguments: &InfoArguments, verbosity: Verbosity) -> anyhow::Result<()> {
+pub fn project_info(arguments: &InfoArguments) -> anyhow::Result<()> {
+    let verbosity = arguments.output.verbosity();
     let path = arguments.project.dir.as_path();
     if arguments.recursive {
         show_recursive_project_info(path, arguments.packages, arguments.report, verbosity)

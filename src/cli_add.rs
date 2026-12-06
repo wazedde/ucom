@@ -20,4 +20,7 @@ pub struct AddArguments {
     /// Print the content of the selected template file to standard output instead of writing it to the project.
     #[arg(long, conflicts_with = "dir")]
     pub print: bool,
+
+    #[command(flatten)]
+    pub output: crate::cli::QuietArg,
 }

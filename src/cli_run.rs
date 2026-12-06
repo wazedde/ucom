@@ -22,4 +22,7 @@ pub struct RunArguments {
     /// Command-line arguments to pass directly to the selected Unity Editor executable. Required.
     #[arg(last = true, value_name = "UNITY_ARGS", required = true)]
     pub args: Option<Vec<String>>,
+
+    #[command(flatten)]
+    pub output: crate::cli::VerbosityArgs,
 }

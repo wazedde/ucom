@@ -40,7 +40,8 @@ impl ProjectArg {
     }
 }
 
-/// How much ucom tells about what it does, from the global `--quiet` and `--verbose` flags.
+/// How much ucom tells about what it does, from the `--quiet` and `--verbose` flags of the
+/// commands that have them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Verbosity {
     Quiet,
@@ -58,12 +59,44 @@ impl Verbosity {
     }
 }
 
-impl Cli {
+/// `--quiet` and `--verbose`, for the commands that start Unity. Commands include these
+/// (or only `QuietArg`) when the flags change what they do, so no command accepts a flag it ignores.
+#[derive(clap::Args, Debug)]
+pub struct VerbosityArgs {
+    /// Hide ucom's progress and informational messages. Results and errors are still shown.
+    #[arg(short = 'q', long, conflicts_with = "verbose")]
+    pub quiet: bool,
+
+    /// Show more detail: the Unity command line that ucom runs, and Unity's own log instead of
+    /// the progress of builds and test runs.
+    #[arg(short = 'v', long)]
+    pub verbose: bool,
+}
+
+impl VerbosityArgs {
     pub const fn verbosity(&self) -> Verbosity {
         if self.quiet {
             Verbosity::Quiet
         } else if self.verbose {
             Verbosity::Verbose
+        } else {
+            Verbosity::Normal
+        }
+    }
+}
+
+/// `--quiet` alone, for commands with nothing more to show with `--verbose`.
+#[derive(clap::Args, Debug)]
+pub struct QuietArg {
+    /// Hide ucom's informational messages. Results and errors are still shown.
+    #[arg(short = 'q', long)]
+    pub quiet: bool,
+}
+
+impl QuietArg {
+    pub const fn verbosity(&self) -> Verbosity {
+        if self.quiet {
+            Verbosity::Quiet
         } else {
             Verbosity::Normal
         }
@@ -96,15 +129,6 @@ pub struct Cli {
     /// variables.
     #[arg(long, value_name = "WHEN", default_value = "auto", global = true)]
     pub color: ColorChoice,
-
-    /// Hide ucom's progress and informational messages. Results and errors are still shown.
-    #[arg(short = 'q', long, global = true, conflicts_with = "verbose")]
-    pub quiet: bool,
-
-    /// Show more detail: the Unity command line that ucom runs, and Unity's own log instead of
-    /// the progress of builds and test runs.
-    #[arg(short = 'v', long, global = true)]
-    pub verbose: bool,
 
     #[command(subcommand)]
     pub command: Option<Command>,

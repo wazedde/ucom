@@ -63,6 +63,9 @@ pub struct TestArguments {
     /// Additional arguments to pass directly to the Unity editor executable running the tests.
     #[arg(last = true, value_name = "UNITY_ARGS")]
     pub args: Option<Vec<String>>,
+
+    #[command(flatten)]
+    pub output: crate::cli::VerbosityArgs,
 }
 
 /// How the Unity editor runs the tests.

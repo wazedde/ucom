@@ -58,4 +58,7 @@ pub struct NewArguments {
     /// Additional arguments to pass directly to the Unity editor executable during project creation.
     #[arg(last = true, value_name = "UNITY_ARGS")]
     pub args: Option<Vec<String>>,
+
+    #[command(flatten)]
+    pub output: crate::cli::VerbosityArgs,
 }

@@ -147,6 +147,9 @@ pub struct BuildArguments {
     /// Not supported when the project is open in the Unity editor.
     #[arg(last = true, value_name = "UNITY_ARGS")]
     pub args: Option<Vec<String>>,
+
+    #[command(flatten)]
+    pub output: crate::cli::VerbosityArgs,
 }
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, ValueEnum)]

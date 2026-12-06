@@ -122,7 +122,7 @@ Flags:
   build, with an empty argument when `--pre-build-args` is not set
 - `--dry-run` - Show the command that would be sent to the editor, without building
 - `--clean` - Clean the output directory after a successful build
-- `--quiet` - Show a status line instead of progress messages
+- `-q, --quiet` - Hide ucom's progress and informational messages; results and errors are still shown
 
 Not applicable when building via the open editor:
 
@@ -237,14 +237,18 @@ Available options: `Development`, `AllowDebugging`, `ConnectWithProfiler`, `Show
 - `--mode <batch|editor>` - `editor` runs with a window and graphics (dialogs can interrupt the run)
 - `-t, --target <PLATFORM>` - Override build target
 
-## Global Options
+## Common Options
 
 These work with every command, before or after the command name:
 
 - `--color <auto|always|never>` - When to use colour (see `NO_COLOR` and `CLICOLOR_FORCE` below)
+
+These work after the name of a command they apply to:
+
 - `-q, --quiet` - Hide ucom's progress and informational messages; results and errors are still shown
+  (`build`, `test`, `open`, `new`, `run`, `info`, `add`)
 - `-v, --verbose` - Show more detail: the Unity command line that ucom runs, and Unity's own log instead of the
-  progress of builds and test runs
+  progress of builds and test runs (`build`, `test`, `open`, `new`, `run`)
 
 ## Environment Variables
 

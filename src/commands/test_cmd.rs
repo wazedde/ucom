@@ -31,7 +31,8 @@ use progress::{LiveReport, TestProgress};
 /// Unity's log of a test run, in the project, unless the Unity arguments name another.
 const TEST_LOG: &str = "Logs/ucom-tests.log";
 
-pub fn run_tests(arguments: &TestArguments, verbosity: Verbosity) -> anyhow::Result<()> {
+pub fn run_tests(arguments: &TestArguments) -> anyhow::Result<()> {
+    let verbosity = arguments.output.verbosity();
     let start_time = Instant::now();
     let setup = ProjectSetup::new(&arguments.project.dir)?;
     let editor_exe = setup.editor_executable()?;

@@ -21,6 +21,9 @@ pub struct InfoArguments {
     /// Generate a Markdown report with available updates.
     #[arg(long)]
     pub report: bool,
+
+    #[command(flatten)]
+    pub output: crate::cli::QuietArg,
 }
 
 #[derive(Display, Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, ValueEnum)]

@@ -18,7 +18,8 @@ use crate::utils::spawn_cmd::build_command_line;
 use crate::utils::status_line::StatusLine;
 
 /// Creates a new Unity project and optional Git repository in the given directory.
-pub fn new_project(arguments: NewArguments, verbosity: Verbosity) -> anyhow::Result<()> {
+pub fn new_project(arguments: NewArguments) -> anyhow::Result<()> {
+    let verbosity = arguments.output.verbosity();
     let project_dir = arguments.project_dir.absolutize()?;
 
     if project_dir.exists() {

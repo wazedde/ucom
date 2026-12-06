@@ -1,4 +1,3 @@
-use crate::cli::Verbosity;
 use crate::cli_open::OpenArguments;
 use crate::commands::release_issue::report_version_issues;
 use crate::commands::unity_command_builder::{UnityCommandBuilder, execute_unity_command};
@@ -8,7 +7,8 @@ use crate::utils::path_ext::PlatformConsistentPathExt;
 use crate::utils::spawn_cmd::build_command_line;
 
 /// Opens the given Unity project in the Unity Editor.
-pub fn open_project(arguments: OpenArguments, verbosity: Verbosity) -> anyhow::Result<()> {
+pub fn open_project(arguments: OpenArguments) -> anyhow::Result<()> {
+    let verbosity = arguments.output.verbosity();
     let project = ProjectPath::from_dir(&arguments.project.dir)?;
     let project_unity_version = project.unity_version()?;
 

@@ -34,4 +34,7 @@ pub struct OpenArguments {
     /// Additional arguments to pass directly to the Unity editor executable.
     #[arg(last = true, value_name = "UNITY_ARGS")]
     pub args: Option<Vec<String>>,
+
+    #[command(flatten)]
+    pub output: crate::cli::VerbosityArgs,
 }
