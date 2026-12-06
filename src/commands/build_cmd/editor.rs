@@ -252,7 +252,7 @@ struct EditorCommand {
     force_platform_switch: bool,
     force_play_mode_exit: bool,
     wait_for_compilation: bool,
-    /// Passed to the `[UcomPreProcessBuild]` method, as `--ucom-pre-build-args` is for batch builds.
+    /// Set as `UCOM_PRE_BUILD_ARGS` while the build runs, as `--ucom-pre-build-args` is for batch builds.
     pre_build_args: String,
     /// The asset path of the build profile to build with; empty for none. With
     /// `force_platform_switch` the editor makes it the active one (or deactivates the active one).

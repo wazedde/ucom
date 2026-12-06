@@ -84,6 +84,10 @@ const TESTS: &[(&str, fn())] = &[
         build_without_a_result_reports_unitys_errors,
     ),
     (
+        "failed_build_reports_the_errors_in_its_result",
+        failed_build_reports_the_errors_in_its_result,
+    ),
+    (
         "build_for_a_platform_without_its_module_is_refused",
         build_for_a_platform_without_its_module_is_refused,
     ),
@@ -324,6 +328,26 @@ fn build_without_a_result_reports_unitys_errors() {
     assert_contains(&stdout(&output), "error CS0103: broken");
     assert_contains(&stdout(&output), "Failed building");
     assert_contains(&stderr(&output), "1 error shown above");
+}
+
+/// A failed build's error lists the errors in its result, leaving out those printed while Unity
+/// built.
+fn failed_build_reports_the_errors_in_its_result() {
+    let env = TestEnv::new("failed");
+    env.install_fake_editor();
+
+    let output = env
+        .ucom(&["build", "webgl", "-p", &env.project_arg()])
+        .env(FAKE_MODE, "batch-failed")
+        .output()
+        .unwrap();
+
+    assert!(!output.status.success(), "{}", describe(&output));
+    assert_contains(&stdout(&output), "error CS0103: broken");
+    assert_contains(&stdout(&output), "Failed building");
+    let stderr = stderr(&output);
+    assert_contains(&stderr, "Only in the build report");
+    assert!(!stderr.contains("CS0103"), "{stderr}");
 }
 
 fn build_with_a_profile_passes_it_to_unity() {
@@ -1199,25 +1223,36 @@ mod fake {
         }
 
         match mode {
-            "batch" | "batch-stay" | "batch-no-result" | "batch-wait" | "batch-ignore-ctrl-c" => {
+            "batch"
+            | "batch-failed"
+            | "batch-stay"
+            | "batch-no-result"
+            | "batch-wait"
+            | "batch-ignore-ctrl-c" => {
                 #[cfg(unix)]
                 if mode == "batch-ignore-ctrl-c" {
                     // SAFETY: changes this process's own signal disposition only.
                     unsafe { libc::signal(libc::SIGINT, libc::SIG_IGN) };
                 }
                 let mut text = String::from("DisplayProgressbar: Compiling Scripts\n");
-                if mode == "batch-no-result" {
+                if matches!(mode, "batch-no-result" | "batch-failed") {
                     text.push_str("Assets/A.cs(1,2): error CS0103: broken\n");
                 }
                 write_log(text);
                 if mode == "batch-no-result" {
                     return ExitCode::FAILURE;
                 }
-                if matches!(mode, "batch" | "batch-stay") {
+                if matches!(mode, "batch" | "batch-failed" | "batch-stay") {
                     let result_file = arg_after("--ucom-result-file").expect("no result file");
                     let output = arg_after("--ucom-build-output").unwrap_or_default();
                     let platform = arg_after("--ucom-build-target").unwrap_or_default();
-                    write_result(Path::new(&result_file), "", &output, &platform);
+                    // A report error that Unity logged, and one it did not.
+                    let errors: &[&str] = if mode == "batch-failed" {
+                        &["error CS0103: broken", "Only in the build report"]
+                    } else {
+                        &[]
+                    };
+                    write_result(Path::new(&result_file), "", &output, &platform, errors);
                 }
                 announce_started();
                 if mode != "batch" {
@@ -1355,28 +1390,28 @@ mod fake {
             }
             fs::write(
                 log_path,
-                format!(
-                    "fake editor build, profile '{profile}'\n{build_lines}[Builder] Build succeeded.\n"
-                ),
+                format!("fake editor build, profile '{profile}'\n{build_lines}"),
             )
             .unwrap();
             fs::create_dir_all(&results).unwrap();
             let result_file = results.join(format!("build-{uuid}.json"));
-            write_result(&result_file, uuid, output_path, platform);
+            write_result(&result_file, uuid, output_path, platform, &[]);
             let _ = fs::remove_file(&path);
         }
     }
 
-    /// Writes a successful result to `path` as `UnityBuilder.cs` does: to a temporary file
-    /// that is renamed into place.
-    fn write_result(path: &Path, uuid: &str, output_path: &str, platform: &str) {
+    /// Writes a result to `path` as `UnityBuilder.cs` does: to a temporary file that is renamed
+    /// into place. The build failed if there are `errors`.
+    fn write_result(path: &Path, uuid: &str, output_path: &str, platform: &str, errors: &[&str]) {
+        let failed = !errors.is_empty();
         let result = serde_json::json!({
             "uuid": uuid,
-            "status": "success",
-            "message": "Build succeeded",
+            "status": if failed { "failed" } else { "success" },
+            "message": if failed { "Build failed." } else { "Build succeeded" },
+            "errors": errors,
             "build_time_seconds": 0.1,
             "output_path": output_path,
-            "build_result": "Succeeded",
+            "build_result": if failed { "Failed" } else { "Succeeded" },
             "platform": platform,
             "total_errors": 0,
             "total_warnings": 0,

@@ -121,8 +121,8 @@ Requirements:
 Flags:
 
 - `-f, --force` - Allow switching the platform or build profile and exiting Play Mode, and wait for script compilation
-- `--pre-build-args` - Passed to the `[UcomPreProcessBuild]` method. As in batch builds, that method runs before every
-  build, with an empty argument when `--pre-build-args` is not set
+- `--pre-build-args` - Set as the `UCOM_PRE_BUILD_ARGS` environment variable while the build runs, as in batch builds;
+  without it, or with an empty value, the variable is not set
 - `--dry-run` - Show the command that would be sent to the editor, without building
 - `--clean` - Clean the output directory after a successful build
 - `-q, --quiet` - Hide ucom's progress and informational messages; results and errors are still shown
@@ -153,11 +153,10 @@ Play Mode, is compiling scripts, or is set to another platform or build profile.
 2. Waits until script compilation has finished
 3. Switches to the build's platform or build profile, and waits until the editor has recompiled and reloaded its
    scripts for it
-4. Runs the `[UcomPreProcessBuild]` method, then builds
+4. Builds
 
-Because the build waits for the reload, build callbacks (`IPreprocessBuildWithReport` and the like) and the
-`[UcomPreProcessBuild]` method run with code compiled for the new platform, so `#if UNITY_ANDROID` and similar
-blocks behave as they do in a batch build. The editor stays on the new platform after the build.
+Because the build waits for the reload, build callbacks (`IPreprocessBuildWithReport` and the like) run with code
+compiled for the new platform, so `#if UNITY_ANDROID` and similar blocks behave as they do in a batch build. The editor stays on the new platform after the build.
 
 Good to know:
 

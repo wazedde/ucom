@@ -1,18 +1,22 @@
 using System;
+using UnityEditor.Build;
+using UnityEditor.Build.Reporting;
 using UnityEngine;
 
 /// <summary>
-/// The pre-build hook that ucom runs before each build, with the --pre-build-args string.
-/// Pass --pre-build-args fail to make it throw, which must fail the build.
+/// A standard pre-build hook that reads the --pre-build-args string, which ucom sets as the
+/// UCOM_PRE_BUILD_ARGS environment variable while its builds run. Pass --pre-build-args fail to make
+/// it fail the build.
 /// </summary>
-/// <remarks>Needs the ucom builder script (`ucom add builder`), which defines the attribute.</remarks>
-public static class BuildHook
+public class BuildHook : IPreprocessBuildWithReport
 {
-    [Ucom.UcomPreProcessBuild]
-    public static void PreProcessBuild(string args)
+    public int callbackOrder => 0;
+
+    public void OnPreprocessBuild(BuildReport report)
     {
+        var args = Environment.GetEnvironmentVariable("UCOM_PRE_BUILD_ARGS");
         Debug.Log($"[MinimalProject] Pre-build hook ran with args: '{args}'");
         if (args == "fail")
-            throw new InvalidOperationException("The pre-build hook was asked to fail");
+            throw new BuildFailedException("The pre-build hook was asked to fail");
     }
 }

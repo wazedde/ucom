@@ -112,12 +112,12 @@ pub struct BuildArguments {
     )]
     pub build_options: Vec<BuildOptions>,
 
-    /// Custom argument string passed to methods marked with the [UcomPreProcessBuild] attribute.
+    /// A string for the project's build callbacks, set as the environment variable
+    /// 'UCOM_PRE_BUILD_ARGS' while the build runs.
     ///
-    /// Useful for passing version numbers or configuration flags into the build script.
-    /// That method runs before every build, also in an open Unity editor; without this flag its
-    /// argument is empty.
-    /// Requires the ucom build script ('UnityBuilder.cs' or similar) to be present.
+    /// Useful for passing version numbers or configuration flags to build callbacks such as
+    /// IPreprocessBuildWithReport, which read it with Environment.GetEnvironmentVariable. Also in an
+    /// open Unity editor. Without this flag, or with an empty value, the variable is not set.
     #[arg(long, value_name = "STRING")]
     pub pre_build_args: Option<String>,
 

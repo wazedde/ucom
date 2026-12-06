@@ -9,7 +9,7 @@ use anyhow::{Context, anyhow, bail};
 use serde::Deserialize;
 use serde::de::IntoDeserializer;
 
-use super::build_log::log_errors;
+use super::build_log::list_errors;
 use super::finish_build;
 use super::plan::BuildPlan;
 use super::progress::BuildSummary;
@@ -157,20 +157,17 @@ fn unknown_status_error(result: &BuildResult) -> anyhow::Error {
     }
 }
 
-/// Returns the error for a failed build: the errors from its log if there are any, otherwise the
-/// result's message. Errors in `shown` were printed while Unity built.
+/// Returns the error for a failed build: the errors in its result, or else those in its log, or
+/// else the result's message. Errors in `shown` were printed while Unity built.
 fn build_error(result: &BuildResult, log_file: Option<&Path>, shown: &[String]) -> anyhow::Error {
-    // An open editor that writes no log file of its own has no build log to copy.
-    let Some(log_path) = log_file else {
-        return anyhow!("{}", result.message);
-    };
-
-    log_errors(log_path, shown).unwrap_or_else(|| {
-        anyhow!(
+    list_errors(&result.errors, log_file, shown).unwrap_or_else(|| match log_file {
+        Some(log) => anyhow!(
             "{}\nSee the build log: {}",
             result.message,
-            log_path.normalized_display()
-        )
+            log.normalized_display()
+        ),
+        // An open editor that writes no log file of its own has no build log to copy.
+        None => anyhow!("{}", result.message),
     })
 }
 
@@ -236,6 +233,9 @@ pub(super) struct BuildResult {
     /// For a build in an open editor: the log file the editor itself writes to, if any.
     #[serde(default, deserialize_with = "empty_string_as_none")]
     pub(super) editor_log_path: Option<String>,
+    /// The distinct errors: from Unity's build report, and the builder script's own.
+    #[serde(default)]
+    errors: Vec<String>,
 }
 
 /// The outcome of a build.
@@ -413,6 +413,33 @@ pub(super) mod tests {
                 .to_string()
                 .ends_with("does not recognise")
         );
+    }
+
+    #[test]
+    fn build_error_lists_the_errors_in_the_result_then_those_only_in_the_log() {
+        let dir = TempDir::new("result-errors");
+        let log_path = dir.path().join("Build.log");
+        fs::write(
+            &log_path,
+            "Error building Player: Gradle build failed\nerror: package does not exist\n",
+        )
+        .unwrap();
+        let mut json = base_result_json();
+        json["status"] = "failed".into();
+        json["errors"] = serde_json::json!(["Gradle build failed", "Second"]);
+        let result: BuildResult = serde_json::from_value(json).unwrap();
+
+        // The log's line that repeats a result error is left out.
+        let error = build_error(&result, Some(&log_path), &[]).to_string();
+        assert_eq!(
+            error,
+            "1: Gradle build failed\n2: Second\n3: error: package does not exist"
+        );
+
+        // Those shown while Unity built are left out.
+        let shown = ["Second".to_owned(), "Gradle build failed".to_owned()];
+        let error = build_error(&result, Some(&log_path), &shown).to_string();
+        assert_eq!(error, "error: package does not exist");
     }
 
     #[test]

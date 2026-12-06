@@ -5,7 +5,7 @@ use std::fmt::{self, Display, Formatter, Write};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use super::build_log::{BUILDER_ERROR_PREFIX, line_is_build_error, same_error};
+use super::build_log::{line_is_build_error, same_error};
 use crate::cli::Verbosity;
 use crate::cli_build::BuildMode;
 use crate::style_definitions::{Styled, Tone};
@@ -110,7 +110,7 @@ impl BuildProgress {
                 }
             }
             Some(LogLine::Error(error)) => {
-                // Unity's own error line and the builder's copy of it are printed once.
+                // An error Unity logs again, in the same or a longer form, is printed once.
                 if !self.errors.iter().any(|e| same_error(e, error)) {
                     let _ = writeln!(printed, "{}", error.tone(Tone::Error));
                     self.errors.push(error.to_owned());
@@ -460,12 +460,7 @@ fn parse_line(line: &str) -> Option<LogLine<'_>> {
         return Some(LogLine::Stage(stage.trim()));
     }
     if line_is_build_error(line) {
-        let error = line
-            .strip_prefix(BUILDER_ERROR_PREFIX)
-            .unwrap_or(line)
-            .trim();
-        // An empty error line is no error to print.
-        return (!error.is_empty()).then_some(LogLine::Error(error));
+        return Some(LogLine::Error(line.trim()));
     }
     if let Some(step) = parse_step(line) {
         return Some(step);
@@ -590,16 +585,12 @@ mod tests {
     }
 
     #[test]
-    fn reads_errors_without_the_builder_prefix() {
+    fn reads_errors() {
         assert_eq!(
             parse_line("Assets/A.cs(1,2): error CS0103: The name 'x' does not exist"),
             Some(LogLine::Error(
                 "Assets/A.cs(1,2): error CS0103: The name 'x' does not exist"
             ))
-        );
-        assert_eq!(
-            parse_line("[Builder] Error: Build failed"),
-            Some(LogLine::Error("Build failed"))
         );
     }
 
@@ -616,25 +607,13 @@ mod tests {
     }
 
     #[test]
-    fn an_error_and_the_builders_copy_are_printed_once() {
+    fn an_error_logged_again_is_printed_once() {
         let mut p = BuildProgress::new(true, BuildIn::Batch);
         let mut printed = String::new();
         p.line("Assets/A.cs(1,2): error CS0103: oops", &mut printed);
-        p.line(
-            "[Builder] Error: Assets/A.cs(1,2): error CS0103: oops",
-            &mut printed,
-        );
+        p.line("Assets/A.cs(1,2): error CS0103: oops", &mut printed);
         p.line("Assets/B.cs(1,2): error CS0103: oops", &mut printed);
         assert_eq!(printed.lines().count(), 2, "{printed}");
-    }
-
-    #[test]
-    fn an_empty_error_does_not_hide_later_errors() {
-        let mut p = BuildProgress::new(true, BuildIn::Batch);
-        let mut printed = String::new();
-        p.line("[Builder] Error: ", &mut printed);
-        p.line("Assets/A.cs(1,2): error CS0103: oops", &mut printed);
-        assert_eq!(printed.lines().count(), 1, "{printed}");
     }
 
     #[test]
