@@ -1,24 +1,25 @@
-//! Build profiles for batch builds: the profile that --profile names, and a profile left active
-//! in the project, which --force deactivates in a Unity run of its own.
+//! Build profiles for the commands that start Unity: the profile that --profile names, and a
+//! profile left active in the project, which --force deactivates in a Unity run of its own.
 
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use anyhow::{anyhow, bail};
+use anyhow::bail;
 
-use super::build_log::unity_failure;
-use super::progress::{BuildIn, LogView};
 use crate::cli::Verbosity;
+use crate::commands::build_cmd::{BuildIn, LogView, unity_failure};
+use crate::commands::builder_script::ensure_builder_usable;
 use crate::commands::project_setup::ProjectSetup;
 use crate::commands::unity_command_builder::{UnityCommandBuilder, print_command_if_verbose};
 use crate::style_definitions::Tone;
 use crate::unity::ProjectPath;
 use crate::unity::active_build_settings::ActiveBuildSettings;
 use crate::unity::build_profile::{BuildProfile, find_build_profiles, resolve_build_profile};
+use crate::unity::find_unity_editor_process;
 use crate::utils::path_ext::PlatformConsistentPathExt;
 use crate::utils::remove_old_log_file;
-use crate::utils::spawn_cmd::{CommandError, wait_with_log};
+use crate::utils::spawn_cmd::{CommandError, build_command_line, wait_with_log};
 use crate::utils::status_line::print_status;
 use crate::utils::warn_non_fatal;
 
@@ -55,7 +56,7 @@ impl fmt::Display for ActiveProfile {
 /// The build profile still active in the project, if there is one. Before Unity 6 there are no
 /// build profiles, so nothing is read. If the project's build settings cannot be read, warns and
 /// returns `None`.
-pub(super) fn leftover_profile(setup: &ProjectSetup) -> Option<ActiveProfile> {
+fn leftover_profile(setup: &ProjectSetup) -> Option<ActiveProfile> {
     if !setup.unity_version.supports_build_profiles() {
         return None;
     }
@@ -70,13 +71,63 @@ pub(super) fn leftover_profile(setup: &ProjectSetup) -> Option<ActiveProfile> {
     Some(ActiveProfile { profile, guid })
 }
 
-/// The error for a build without --profile and without --force while `active` is active.
-pub(super) fn leftover_profile_error(active: &ActiveProfile) -> anyhow::Error {
-    anyhow!(
-        "The build profile {active} is still active in the project, so it would decide the \
-         build's platform and scripting defines. Build with --profile, or add --force to \
-         deactivate it first."
-    )
+/// The leftover profile rule: a command without --profile (`requested`) must not run with a
+/// build profile that is still active in the project, since that profile would decide its
+/// platform and scripting defines. Returns the profile to deactivate first with `force`; without
+/// it an error. With --profile there is nothing to deactivate: `-activeBuildProfile` replaces the
+/// active one.
+pub(super) fn profile_to_deactivate(
+    setup: &ProjectSetup,
+    requested: Option<&BuildProfile>,
+    force: bool,
+) -> anyhow::Result<Option<ActiveProfile>> {
+    if requested.is_some() {
+        return Ok(None);
+    }
+    match leftover_profile(setup) {
+        Some(active) if !force => bail!(
+            "The build profile {active} is still active in the project, so it would decide the \
+             platform and scripting defines. Use --profile, or add --force to deactivate it first."
+        ),
+        leftover => Ok(leftover),
+    }
+}
+
+/// Returns an error if ucom cannot deactivate a build profile in a Unity run of its own: the
+/// project is open in the Unity editor, or the builder script that does it cannot be used. (A
+/// build checks the builder script itself, and builds in an open editor instead.)
+pub(super) fn ensure_deactivation_possible(setup: &ProjectSetup) -> anyhow::Result<()> {
+    if find_unity_editor_process(&setup.project).is_some() {
+        bail!(
+            "The project is open in the Unity editor, so ucom cannot deactivate the build profile \
+             in a Unity run of its own. Close the editor, or deactivate the profile in its Build \
+             Profiles window."
+        );
+    }
+    ensure_builder_usable(setup.unity_version, &setup.project)
+}
+
+/// For a dry run: prints the command line of the Unity run that deactivates `deactivation`, if
+/// there is one.
+pub(super) fn print_deactivation(
+    deactivation: Option<&ActiveProfile>,
+    project: &ProjectPath,
+    editor_exe: &Path,
+) {
+    if deactivation.is_some() {
+        println!(
+            "{}",
+            build_command_line(&deactivate_command(project, editor_exe))
+        );
+    }
+}
+
+/// The end of a line that announces a command run with `profile`: `, build profile 'name'`, or
+/// nothing.
+pub(super) fn profile_suffix(profile: Option<&BuildProfile>) -> String {
+    profile
+        .map(|p| format!(", build profile '{}'", p.name))
+        .unwrap_or_default()
 }
 
 /// The log of the Unity run that deactivates a build profile.
@@ -86,7 +137,7 @@ fn deactivate_log_path(project: &ProjectPath) -> PathBuf {
 
 /// The command that starts Unity in batch mode to deactivate the active build profile. Needs the
 /// builder script in the project.
-pub(super) fn deactivate_command(project: &ProjectPath, editor_exe: &Path) -> Command {
+fn deactivate_command(project: &ProjectPath, editor_exe: &Path) -> Command {
     UnityCommandBuilder::new(editor_exe.to_path_buf())
         .with_project_path(project.to_path_buf())
         .with_log_file(deactivate_log_path(project))
@@ -100,8 +151,9 @@ pub(super) fn deactivate_command(project: &ProjectPath, editor_exe: &Path) -> Co
 /// Runs Unity to deactivate `active` ([`deactivate_command`]), and checks that it is no longer
 /// active.
 ///
-/// Deactivating changes the scripting defines, so the scripts compile again; the build then needs
-/// a Unity run of its own, with editor code compiled without the profile.
+/// Deactivating changes the scripting defines, so the scripts compile again; the command that
+/// follows (a build or a test run) then needs a Unity run of its own, with code compiled without
+/// the profile.
 pub(super) fn deactivate(
     project: &ProjectPath,
     editor_exe: &Path,

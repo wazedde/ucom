@@ -76,6 +76,14 @@ pub fn ensure_builder_installed(
 /// Returns an error if the builder script installed in the project is older than the one this
 /// ucom comes with: ucom relies on what the current script does. A changed copy of the current
 /// version is accepted.
+/// Returns an error if the builder script cannot be used: it does not support `unity_version`
+/// ([`ensure_builder_supports`]), or the project has an outdated copy
+/// ([`ensure_builder_current`]).
+pub fn ensure_builder_usable(unity_version: Version, project: &ProjectPath) -> anyhow::Result<()> {
+    ensure_builder_supports(unity_version)?;
+    ensure_builder_current(project)
+}
+
 pub fn ensure_builder_current(project: &ProjectPath) -> anyhow::Result<()> {
     let Some(version) = installed_builder_version(project) else {
         return Ok(());

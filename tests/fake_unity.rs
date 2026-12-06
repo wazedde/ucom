@@ -87,6 +87,10 @@ const TESTS: &[(&str, fn())] = &[
         "a_leftover_profile_is_refused_or_deactivated_with_force",
         a_leftover_profile_is_refused_or_deactivated_with_force,
     ),
+    (
+        "tests_with_a_profile_or_a_leftover_profile",
+        tests_with_a_profile_or_a_leftover_profile,
+    ),
     #[cfg(unix)]
     (
         "cancelled_batch_build_removes_the_injected_script",
@@ -363,6 +367,54 @@ fn a_leftover_profile_is_refused_or_deactivated_with_force() {
         .unwrap();
     assert_success(&output);
     assert!(!stdout(&output).contains("Deactivating"));
+}
+
+fn tests_with_a_profile_or_a_leftover_profile() {
+    let env = TestEnv::new("test-profile");
+    env.install_fake_editor();
+    env.add_build_profile();
+    let project = env.project_arg();
+    let test = |extra: &[&str]| {
+        let mut args = vec!["test", "playmode", "-p", &project];
+        args.extend(extra);
+        env.ucom(&args).env(FAKE_MODE, "tests").output().unwrap()
+    };
+    // The fake's run has a failed test, so ucom ends with exit code 2 once the tests ran.
+    let output = test(&["--profile", "macOS Development"]);
+    assert_eq!(output.status.code(), Some(2), "{}", describe(&output));
+    let log = fs::read_to_string(env.project().join("Logs/ucom-tests.log")).unwrap();
+    assert_contains(&log, &format!("-activeBuildProfile {PROFILE_PATH}"));
+    assert!(!log.contains("-buildTarget"), "{log}");
+
+    let settings = env.project().join("Library/EditorUserBuildSettings.asset");
+    fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    fs::write(&settings, SETTINGS_WITH_PROFILE).unwrap();
+    let output = test(&[]);
+    assert_eq!(output.status.code(), Some(1), "{}", describe(&output));
+    assert_contains(&stderr(&output), "'macOS Development'");
+
+    let output = test(&["--force"]);
+    assert_eq!(output.status.code(), Some(2), "{}", describe(&output));
+    assert_contains(&stdout(&output), "Deactivating");
+    assert_eq!(fs::read(&settings).unwrap(), SETTINGS_WITHOUT_PROFILE);
+    assert!(
+        env.injected_scripts().is_empty(),
+        "injected script left behind"
+    );
+
+    // An open editor has the project, so nothing is added to it and no second Unity started.
+    fs::write(&settings, SETTINGS_WITH_PROFILE).unwrap();
+    let editor = env.start_fake_editor("editor-silent");
+    let output = test(&["--force"]);
+    drop(editor);
+    assert_eq!(output.status.code(), Some(1), "{}", describe(&output));
+    assert_contains(&stderr(&output), "open in the Unity editor");
+    assert!(
+        !stdout(&output).contains("Added to project"),
+        "{}",
+        describe(&output)
+    );
+    assert_eq!(fs::read(&settings).unwrap(), SETTINGS_WITH_PROFILE);
 }
 
 fn editor_build_succeeds_and_moves_the_log() {
@@ -933,7 +985,6 @@ mod fake {
     ///
     /// - `batch`: writes its arguments to the `-logFile` log, a successful result to
     ///   `--ucom-result-file`, and exits.
-    ///   Started to deactivate the build profile, it writes settings without one instead.
     /// - `batch-stay`: like `batch`, then keeps running, as an editor with a window.
     /// - `batch-no-result`: writes a compile error to the log and exits with 1, without a result,
     ///   as Unity does when the project's scripts do not compile.
@@ -945,6 +996,8 @@ mod fake {
     /// - `tests`: a test run with one failed, one skipped and one passed test. Writes the test
     ///   progress messages to the log and the results to `-testResults`, and exits with 2.
     /// - `tests-silent`: like `tests`, without progress messages, as an old test framework.
+    ///
+    /// Started to deactivate the build profile, any mode writes settings without one instead.
     ///
     /// With `-logFile -`, the log goes to stdout, as Unity's does.
     ///
@@ -968,6 +1021,32 @@ mod fake {
             }
         };
 
+        // Writes the arguments and `text` to the `-logFile` log, if there is one.
+        let write_log = |text: String| {
+            if let Some(log) = arg_after("-logFile") {
+                // Unity creates the log's folder.
+                if let Some(dir) = Path::new(&log).parent() {
+                    let _ = fs::create_dir_all(dir);
+                }
+                let _ = fs::write(&log, format!("fake unity {}\n{text}", args.join(" ")));
+            }
+        };
+
+        // In any mode, as Unity runs the builder script before the build or the tests.
+        if args
+            .iter()
+            .any(|a| a == "Ucom.UnityBuilder.DeactivateBuildProfile")
+        {
+            let project = PathBuf::from(arg_after("-projectPath").expect("no -projectPath"));
+            write_log(String::new());
+            fs::write(
+                project.join("Library/EditorUserBuildSettings.asset"),
+                SETTINGS_WITHOUT_PROFILE,
+            )
+            .unwrap();
+            return ExitCode::SUCCESS;
+        }
+
         match mode {
             "batch" | "batch-stay" | "batch-no-result" | "batch-wait" | "batch-ignore-ctrl-c" => {
                 #[cfg(unix)]
@@ -975,35 +1054,13 @@ mod fake {
                     // SAFETY: changes this process's own signal disposition only.
                     unsafe { libc::signal(libc::SIGINT, libc::SIG_IGN) };
                 }
-                if let Some(log) = arg_after("-logFile") {
-                    // Unity creates the log's folder.
-                    if let Some(dir) = Path::new(&log).parent() {
-                        let _ = fs::create_dir_all(dir);
-                    }
-                    let mut text = format!(
-                        "fake unity {}\nDisplayProgressbar: Compiling Scripts\n",
-                        args.join(" ")
-                    );
-                    if mode == "batch-no-result" {
-                        text.push_str("Assets/A.cs(1,2): error CS0103: broken\n");
-                    }
-                    let _ = fs::write(&log, text);
+                let mut text = String::from("DisplayProgressbar: Compiling Scripts\n");
+                if mode == "batch-no-result" {
+                    text.push_str("Assets/A.cs(1,2): error CS0103: broken\n");
                 }
+                write_log(text);
                 if mode == "batch-no-result" {
                     return ExitCode::FAILURE;
-                }
-                if args
-                    .iter()
-                    .any(|a| a == "Ucom.UnityBuilder.DeactivateBuildProfile")
-                {
-                    let project =
-                        PathBuf::from(arg_after("-projectPath").expect("no -projectPath"));
-                    fs::write(
-                        project.join("Library/EditorUserBuildSettings.asset"),
-                        SETTINGS_WITHOUT_PROFILE,
-                    )
-                    .unwrap();
-                    return ExitCode::SUCCESS;
                 }
                 if matches!(mode, "batch" | "batch-stay") {
                     let result_file = arg_after("--ucom-result-file").expect("no result file");

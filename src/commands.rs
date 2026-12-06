@@ -22,6 +22,7 @@ mod run_cmd;
 mod test_cmd;
 mod updates_cmd;
 
+mod build_profiles;
 mod builder_script;
 mod output;
 mod project_files;

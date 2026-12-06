@@ -21,7 +21,7 @@ const AUTO_BUILD_SCRIPT_ROOT: &str = "Assets/Ucom";
 /// A build script injected for one build (`--inject auto`). Removes it from the project when
 /// dropped, which also covers early returns, panics and Ctrl+C.
 #[must_use = "the injected script is removed when this guard is dropped"]
-pub(super) struct InjectedScript {
+pub(in crate::commands) struct InjectedScript {
     /// The unique directory in the project that holds the script.
     dir: PathBuf,
     /// While the script is in the project, Ctrl+C cancels instead of ending ucom, so that this
@@ -42,7 +42,7 @@ impl Drop for InjectedScript {
 /// For `Auto`, returns a guard that removes the script again when dropped. `Persistent` leaves
 /// the script in the project.
 #[must_use = "dropping the result removes an injected script at once"]
-pub(super) fn inject_build_script(
+pub(in crate::commands) fn inject_build_script(
     project: &ProjectPath,
     inject: InjectAction,
     verbosity: Verbosity,

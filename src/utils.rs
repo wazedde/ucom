@@ -29,6 +29,21 @@ macro_rules! warn_non_fatal {
 
 pub(crate) use warn_non_fatal;
 
+/// Returns `result`; in a dry run, which still shows what would be run, an error is only a
+/// warning, and the value is the default.
+pub fn fail_unless_dry_run<T: Default>(
+    dry_run: bool,
+    result: anyhow::Result<T>,
+) -> anyhow::Result<T> {
+    match result {
+        Err(e) if dry_run => {
+            warn_non_fatal!("{e:#}");
+            Ok(T::default())
+        }
+        result => result,
+    }
+}
+
 /// An error that only decides how ucom ends, without the usual `Error:` output.
 #[derive(Debug)]
 pub enum ReportedFailure {

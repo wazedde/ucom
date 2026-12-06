@@ -3,6 +3,7 @@ use std::ffi::{OsStr, OsString};
 use std::path::PathBuf;
 use std::process::Command;
 
+use crate::unity::build_profile::BuildProfile;
 use crate::utils::spawn_cmd;
 
 /// Builder pattern for constructing Unity editor commands.
@@ -68,6 +69,19 @@ impl UnityCommandBuilder {
     pub fn with_build_profile(mut self, path: impl AsRef<str>) -> Self {
         self.build_profile = Some(path.as_ref().to_string());
         self
+    }
+
+    /// Set the build profile if there is one, otherwise the build target. A profile sets the
+    /// platform too; Unity makes it active before the scripts compile.
+    pub fn with_profile_or_target(
+        self,
+        profile: Option<&BuildProfile>,
+        target: impl AsRef<str>,
+    ) -> Self {
+        match profile {
+            Some(profile) => self.with_build_profile(&profile.path),
+            None => self.with_build_target(target),
+        }
     }
 
     /// Enable batch mode. This will add `-batchmode` to the command.

@@ -1,7 +1,6 @@
 mod build_log;
 mod editor;
 mod plan;
-mod profile;
 mod progress;
 mod result;
 mod script;
@@ -15,9 +14,7 @@ use anyhow::{Context, anyhow};
 use uuid::Uuid;
 
 use crate::cli_build::{BuildArguments, BuildMode, InjectAction};
-use crate::commands::builder_script::{
-    ensure_builder_current, ensure_builder_installed, ensure_builder_supports,
-};
+use crate::commands::builder_script::{ensure_builder_installed, ensure_builder_usable};
 use crate::commands::project_setup::ProjectSetup;
 use crate::commands::release_issue::report_version_issues;
 use crate::commands::unity_command_builder::print_command_if_verbose;
@@ -30,18 +27,20 @@ use crate::utils::spawn_cmd::{
     CommandError, OnCancel, UnityProcess, build_command_line, follow_log_while, from_start,
 };
 use crate::utils::status_line::print_status;
-use crate::utils::warn_non_fatal;
+use crate::utils::{fail_unless_dry_run, warn_non_fatal};
 
+use crate::commands::build_profiles::{
+    deactivate, print_deactivation, profile_suffix, profile_to_deactivate, requested_profile,
+};
 use crate::utils::remove_old_log_file;
-use build_log::unity_failure;
 use editor::build_via_editor;
 use plan::BuildPlan;
-use profile::{
-    deactivate, deactivate_command, leftover_profile, leftover_profile_error, requested_profile,
-};
-use progress::LogView;
+
+// Shared with the other commands that start Unity.
+pub(super) use build_log::unity_failure;
+pub(super) use progress::{BuildIn, LogView};
 use result::{BuildResult, PollIntervals, Waited, report_build_result, wait_for_result};
-use script::inject_build_script;
+pub(super) use script::inject_build_script;
 
 /// Runs the build command.
 pub fn build_project(arguments: &BuildArguments) -> anyhow::Result<()> {
@@ -58,14 +57,13 @@ pub fn build_project(arguments: &BuildArguments) -> anyhow::Result<()> {
     let editor_pid = find_unity_editor_process(&setup.project);
     if editor_pid.is_some() {
         plan.ensure_open_editor_allows_mode()?;
-        fail_unless_dry_run(&plan, plan.ensure_open_editor_allows_profile())?;
+        fail_unless_dry_run(plan.args.dry_run, plan.ensure_open_editor_allows_profile())?;
     }
 
     // Every build runs the builder script. A dry run still shows what would be run.
-    let builder_usable = ensure_builder_supports(setup.unity_version)
-        .and_then(|()| ensure_builder_current(&setup.project))
+    let builder_usable = ensure_builder_usable(setup.unity_version, &setup.project)
         .and_then(|()| ensure_builder_installed_if_needed(&plan, &setup, editor_pid.is_some()));
-    fail_unless_dry_run(&plan, builder_usable)?;
+    fail_unless_dry_run(plan.args.dry_run, builder_usable)?;
 
     // If the project is open in the Unity editor, build there via IPC.
     if let Some(editor_pid) = editor_pid {
@@ -78,26 +76,13 @@ pub fn build_project(arguments: &BuildArguments) -> anyhow::Result<()> {
     let result_file = std::env::temp_dir().join(format!("ucom-build-{}.json", Uuid::new_v4()));
     let build_command = plan.batch_command(&setup.project, &editor_path, &result_file);
 
-    // A build profile left active would decide the platform and scripting defines of a build
-    // without --profile. --profile replaces it.
-    let leftover = plan
-        .profile
-        .is_none()
-        .then(|| leftover_profile(&setup))
-        .flatten();
-    let deactivation = match leftover {
-        Some(active) if !plan.args.force => {
-            fail_unless_dry_run(&plan, Err(leftover_profile_error(&active)))?;
-            None
-        }
-        leftover => leftover,
-    };
+    let deactivation = fail_unless_dry_run(
+        plan.args.dry_run,
+        profile_to_deactivate(&setup, plan.profile.as_ref(), plan.args.force),
+    )?;
 
     if plan.args.dry_run {
-        if deactivation.is_some() {
-            let command = deactivate_command(&setup.project, &editor_path);
-            println!("{}", build_command_line(&command));
-        }
+        print_deactivation(deactivation.as_ref(), &setup.project, &editor_path);
         println!("{}", build_command_line(&build_command));
         return Ok(());
     }
@@ -169,18 +154,6 @@ pub fn build_project(arguments: &BuildArguments) -> anyhow::Result<()> {
                 },
             ))
         }
-    }
-}
-
-/// Returns `result`; in a dry run, which still shows what would be run, an error is only a
-/// warning.
-fn fail_unless_dry_run(plan: &BuildPlan, result: anyhow::Result<()>) -> anyhow::Result<()> {
-    match result {
-        Err(e) if plan.args.dry_run => {
-            warn_non_fatal!("{e:#}");
-            Ok(())
-        }
-        result => result,
     }
 }
 
@@ -281,16 +254,12 @@ fn run_build(
 
 /// Describes a build for the lines that announce it and report its outcome.
 fn build_description(plan: &BuildPlan, setup: &ProjectSetup) -> String {
-    let profile = plan
-        .profile
-        .as_ref()
-        .map(|p| format!(", build profile '{}'", p.name))
-        .unwrap_or_default();
     format!(
-        "Unity {} {} project in {}{profile}",
+        "Unity {} {} project in {}{}",
         setup.unity_version,
         plan.target,
-        setup.project.normalized_display()
+        setup.project.normalized_display(),
+        profile_suffix(plan.profile.as_ref())
     )
 }
 

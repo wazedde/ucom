@@ -10,19 +10,27 @@ use anyhow::{Context, bail};
 use chrono::Local;
 use uuid::Uuid;
 
+use crate::cli_build::InjectAction;
+use crate::cli_platform::TestTarget;
 use crate::cli_test::{ShowResults, TestArguments, TestMode};
+use crate::commands::build_cmd::inject_build_script;
+use crate::commands::build_profiles::{
+    deactivate, ensure_deactivation_possible, print_deactivation, profile_suffix,
+    profile_to_deactivate, requested_profile,
+};
 use crate::commands::output::INDENT;
 use crate::commands::project_setup::ProjectSetup;
 use crate::commands::unity_command_builder::UnityCommandBuilder;
 use crate::nunit::{TestCase, TestResult, TestRun};
 use crate::style_definitions::{Styled, Tone};
 use crate::unity::ProjectPath;
+use crate::unity::build_profile::BuildProfile;
 use crate::utils::path_ext::PlatformConsistentPathExt;
 use crate::utils::spawn_cmd::{
     OnCancel, build_command_line, wait_with_log, wait_with_log_output, wait_with_stdout,
 };
 use crate::utils::status_line::print_status;
-use crate::utils::{ReportedFailure, remove_old_log_file};
+use crate::utils::{ReportedFailure, fail_unless_dry_run, remove_old_log_file};
 
 mod progress;
 
@@ -47,14 +55,39 @@ pub fn run_tests(arguments: &TestArguments) -> anyhow::Result<()> {
         &Uuid::new_v4().simple().to_string()[..8]
     );
 
+    let profile = arguments
+        .profile
+        .as_deref()
+        .map(|value| requested_profile(&setup, value))
+        .transpose()?;
+    if let Some(profile) = &profile {
+        ensure_profile_fits(arguments.platform, profile)?;
+    }
+    let deactivation = fail_unless_dry_run(
+        arguments.dry_run,
+        profile_to_deactivate(&setup, profile.as_ref(), arguments.force),
+    )?;
+    if deactivation.is_some() {
+        fail_unless_dry_run(arguments.dry_run, ensure_deactivation_possible(&setup))?;
+    }
+
     let output_path = setup.project.join(test_results);
     let log_file = arguments.log_file(&setup.project);
-    let test_command = arguments.build_cmd(&setup.project, &editor_exe, &output_path);
+    let test_command =
+        arguments.build_cmd(&setup.project, &editor_exe, &output_path, profile.as_ref());
 
     if arguments.dry_run {
+        print_deactivation(deactivation.as_ref(), &setup.project, &editor_exe);
         println!("{}", build_command_line(&test_command));
         return Ok(());
     }
+
+    if let Some(active) = deactivation {
+        // Only for the run that deactivates the profile; removed before the tests run.
+        let _script = inject_build_script(&setup.project, InjectAction::Auto, verbosity)?;
+        deactivate(&setup.project, &editor_exe, &active, verbosity)?;
+    }
+    let description = run_description(arguments, &setup.project, profile.as_ref());
 
     if let Some(log_file) = &log_file {
         prepare_log_file(log_file)?;
@@ -62,11 +95,7 @@ pub fn run_tests(arguments: &TestArguments) -> anyhow::Result<()> {
     print_command_if_verbose(&test_command, verbosity);
     let mut progress = TestProgress::new(
         arguments.platform.test_platform(),
-        format_args!(
-            "{} tests for project in {}",
-            arguments.platform,
-            setup.project.normalized_display()
-        ),
+        &description,
         arguments.show_results,
         arguments.is_filtered(),
         // Not with --verbose, which prints Unity's log instead.
@@ -103,7 +132,7 @@ pub fn run_tests(arguments: &TestArguments) -> anyhow::Result<()> {
     print_results(
         arguments,
         start_time,
-        &setup.project,
+        &description,
         &output_path,
         log_file.as_deref(),
         live,
@@ -115,6 +144,35 @@ pub fn run_tests(arguments: &TestArguments) -> anyhow::Result<()> {
         return Err(tests_failed_error().into());
     }
     Ok(())
+}
+
+/// Returns an error if `profile` is for another platform than the player the tests run in.
+/// Tests in the editor can run with any profile.
+fn ensure_profile_fits(target: TestTarget, profile: &BuildProfile) -> anyhow::Result<()> {
+    if let TestTarget::Player(player) = target
+        && profile.build_target.platform() != Some(player.platform())
+    {
+        bail!(
+            "The build profile '{}' is for {}, so it cannot run {target} tests",
+            profile.name,
+            profile.build_target.short_name()
+        );
+    }
+    Ok(())
+}
+
+/// Describes a test run for the lines that announce it and report its outcome.
+fn run_description(
+    arguments: &TestArguments,
+    project: &ProjectPath,
+    profile: Option<&BuildProfile>,
+) -> String {
+    format!(
+        "{} tests for project in {}{}",
+        arguments.platform,
+        project.normalized_display(),
+        profile_suffix(profile)
+    )
 }
 
 /// Unity's exit code when tests fail, which ucom passes on.
@@ -147,7 +205,7 @@ fn prepare_log_file(log_file: &Path) -> anyhow::Result<()> {
 fn print_results(
     arguments: &TestArguments,
     start_time: Instant,
-    project: &ProjectPath,
+    description: &str,
     output_path: &Path,
     log_file: Option<&Path>,
     live: LiveReport,
@@ -169,9 +227,7 @@ fn print_results(
             tone,
             "Finished",
             format_args!(
-                "{p} tests for project in {d}; total time {t:.2}s",
-                p = arguments.platform,
-                d = project.normalized_display(),
+                "{description}; total time {t:.2}s",
                 t = start_time.elapsed().as_secs_f64()
             ),
         );
@@ -263,7 +319,13 @@ impl TestArguments {
             .any(|flag| self.unity_flag(flag).is_some())
     }
 
-    fn build_cmd(&self, project: &ProjectPath, editor_exe: &Path, output_dir: &Path) -> Command {
+    fn build_cmd(
+        &self,
+        project: &ProjectPath,
+        editor_exe: &Path,
+        output_dir: &Path,
+        profile: Option<&BuildProfile>,
+    ) -> Command {
         // Build the command using the builder pattern. `-automated` makes Unity log the test
         // plan and each test as it starts and finishes, which ucom shows as progress.
         let mut builder = UnityCommandBuilder::new(editor_exe.to_path_buf())
@@ -274,9 +336,10 @@ impl TestArguments {
             .add_arg(self.platform.test_platform())
             .batch_mode(self.mode == TestMode::Batch);
 
-        // Set build target
-        builder =
-            builder.with_build_target(self.target.unwrap_or(self.platform.default_build_target()));
+        builder = builder.with_profile_or_target(
+            profile,
+            self.target.unwrap_or(self.platform.default_build_target()),
+        );
 
         // Add forget project path flag if needed
         if self.forget_project_path {
@@ -399,10 +462,19 @@ mod tests {
         arguments
     }
 
-    /// The Unity command line for `arguments`.
-    fn unity_args(arguments: &TestArguments, project: &ProjectPath) -> Vec<String> {
+    /// The Unity command line for `arguments`, with `profile`.
+    fn unity_args(
+        arguments: &TestArguments,
+        project: &ProjectPath,
+        profile: Option<&BuildProfile>,
+    ) -> Vec<String> {
         arguments
-            .build_cmd(project, Path::new("Unity"), Path::new("results.xml"))
+            .build_cmd(
+                project,
+                Path::new("Unity"),
+                Path::new("results.xml"),
+                profile,
+            )
             .get_args()
             .map(|a| a.to_string_lossy().into_owned())
             .collect()
@@ -418,7 +490,7 @@ mod tests {
                 .map(Path::to_path_buf)
                 .unwrap_or(l)
         });
-        let args = unity_args(&arguments, &project);
+        let args = unity_args(&arguments, &project, None);
         let values = args
             .iter()
             .enumerate()
@@ -468,7 +540,7 @@ mod tests {
     /// The value after `flag` in the Unity command line for `ucom test editmode <extra>`.
     fn unity_arg_after(extra: &[&str], flag: &str) -> Option<String> {
         let (_dir, project) = temp_project("test-args");
-        let args = unity_args(&test_arguments(extra), &project);
+        let args = unity_args(&test_arguments(extra), &project, None);
         let i = args.iter().position(|a| a == flag)?;
         args.get(i + 1).cloned()
     }
@@ -485,6 +557,49 @@ mod tests {
             after("--assemblies", "-assemblyNames").as_deref(),
             Some("!Slow;UI")
         );
+    }
+
+    #[test]
+    fn a_profile_replaces_the_build_target() {
+        let (_dir, project) = temp_project("test-profile");
+        let profile = BuildProfile::for_tests(2, true);
+        let args = unity_args(&test_arguments(&[]), &project, Some(&profile));
+        let i = args
+            .iter()
+            .position(|a| a == "-activeBuildProfile")
+            .unwrap();
+        assert_eq!(args[i + 1], profile.path);
+        assert!(!args.iter().any(|a| a == "-buildTarget"), "{args:?}");
+    }
+
+    #[test]
+    fn a_profile_must_match_the_player_platform() {
+        use crate::cli_platform::{Platform, TestPlayer};
+        let player = |p| TestTarget::Player(TestPlayer::new(p).unwrap());
+
+        assert!(
+            ensure_profile_fits(TestTarget::EditMode, &BuildProfile::for_tests(13, true)).is_ok()
+        );
+        assert!(
+            ensure_profile_fits(TestTarget::PlayMode, &BuildProfile::for_tests(13, true)).is_ok()
+        );
+        assert!(
+            ensure_profile_fits(player(Platform::MacOs), &BuildProfile::for_tests(2, true)).is_ok()
+        );
+        let error =
+            ensure_profile_fits(player(Platform::Android), &BuildProfile::for_tests(2, true))
+                .unwrap_err()
+                .to_string();
+        assert!(
+            error.contains("'macOS Development' is for macos"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn a_profile_and_a_target_conflict() {
+        let argv = ["ucom", "test", "editmode", "--profile", "x", "-t", "ios"];
+        assert!(Cli::try_parse_from(argv).is_err());
     }
 
     #[test]

@@ -36,6 +36,21 @@ pub struct BuildProfile {
     pub development: bool,
 }
 
+#[cfg(test)]
+impl BuildProfile {
+    /// The development profile of `test-projects/unity6`, with the given build target number and
+    /// development setting.
+    pub fn for_tests(build_target: i32, development: bool) -> Self {
+        Self {
+            path: "Assets/Profiles/macOS Development.asset".to_string(),
+            name: "macOS Development".to_string(),
+            guid: Some("41ec2f6aab2e64c41ab83d56e1621811".to_string()),
+            build_target: UnityBuildTarget(build_target),
+            development,
+        }
+    }
+}
+
 /// Finds the build profiles anywhere in the project's `Assets`, sorted by path ignoring case.
 ///
 /// Folders Unity ignores (hidden ones, and those ending in `~`) are skipped; symbolic links are

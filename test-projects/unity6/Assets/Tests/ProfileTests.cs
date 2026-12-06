@@ -1,18 +1,35 @@
 using NUnit.Framework;
 using UnityEngine;
 
-/// <summary>Reports whether the code was compiled with the define of the 'macOS Development' build profile.</summary>
+/// <summary>
+/// Checks whether the code was compiled with the scripting define of the 'macOS Development' build profile.
+/// A run selects the test that applies with --categories: 'DevelopmentProfile' with that profile active,
+/// 'NoProfile' without one.
+/// </summary>
 public class ProfileTests
 {
-    [Test]
-    public void ReportsProfileDefine()
-    {
 #if UCOM_PROFILE_DEVELOPMENT
-        const bool defined = true;
+    private const bool Defined = true;
 #else
-        const bool defined = false;
+    private const bool Defined = false;
 #endif
-        Debug.Log($"[Unity6Project] UCOM_PROFILE_DEVELOPMENT defined: {defined}, editor: {Application.isEditor}, development build: {Debug.isDebugBuild}");
-        Assert.Pass();
+
+    [Test]
+    [Category("DevelopmentProfile")]
+    public void HasTheDevelopmentProfileDefine()
+    {
+        Log();
+        Assert.IsTrue(Defined, "UCOM_PROFILE_DEVELOPMENT is not defined");
     }
+
+    [Test]
+    [Category("NoProfile")]
+    public void HasNoProfileDefine()
+    {
+        Log();
+        Assert.IsFalse(Defined, "UCOM_PROFILE_DEVELOPMENT is defined");
+    }
+
+    private static void Log() =>
+        Debug.Log($"[Unity6Project] UCOM_PROFILE_DEVELOPMENT defined: {Defined}, editor: {Application.isEditor}, development build: {Debug.isDebugBuild}");
 }

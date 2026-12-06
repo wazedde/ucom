@@ -167,13 +167,8 @@ impl<'a> BuildPlan<'a> {
         result_file: &Path,
     ) -> Command {
         let mut builder = UnityCommandBuilder::new(editor_exe.to_path_buf())
-            .with_project_path(project.to_path_buf());
-        // A profile sets the platform too; Unity makes it active before the scripts compile.
-        builder = match &self.profile {
-            Some(profile) => builder.with_build_profile(&profile.path),
-            None => builder.with_build_target(self.target),
-        };
-        builder = builder
+            .with_project_path(project.to_path_buf())
+            .with_profile_or_target(self.profile.as_ref(), self.target)
             .with_log_file(&self.unity_log_path)
             .add_arg("-executeMethod")
             .add_arg(BUILD_FUNCTION)
@@ -291,7 +286,6 @@ fn option_flags(args: &BuildArguments) -> BuildOptionFlags {
 mod tests {
     use super::*;
     use crate::cli::{Cli, Command as CliCommand};
-    use crate::unity::build_target::UnityBuildTarget;
     use crate::utils::test_util::{TempDir, temp_project};
     use clap::Parser;
 
@@ -346,20 +340,12 @@ mod tests {
         }
     }
 
-    fn profile(build_target: i32, development: bool) -> BuildProfile {
-        BuildProfile {
-            path: "Assets/Profiles/macOS Development.asset".to_string(),
-            name: "macOS Development".to_string(),
-            guid: Some("41ec2f6aab2e64c41ab83d56e1621811".to_string()),
-            build_target: UnityBuildTarget(build_target),
-            development,
-        }
-    }
-
     #[test]
     fn a_profile_sets_the_platform_and_its_development_setting_the_directory() {
         let p = TestProject::new("plan-profile-paths");
-        let plan = p.plan_with_profile(profile(2, true), &[]).unwrap();
+        let plan = p
+            .plan_with_profile(BuildProfile::for_tests(2, true), &[])
+            .unwrap();
 
         assert_eq!(plan.target, Platform::MacOs);
         assert_eq!(
@@ -371,7 +357,9 @@ mod tests {
             p.project.join("Logs").join("Build-OSXUniversal.log")
         );
 
-        let plan = p.plan_with_profile(profile(2, false), &[]).unwrap();
+        let plan = p
+            .plan_with_profile(BuildProfile::for_tests(2, false), &[])
+            .unwrap();
         assert_eq!(
             plan.output_path,
             p.project
@@ -386,7 +374,7 @@ mod tests {
         let p = TestProject::new("plan-profile-unsupported");
         // 31: PS4.
         let error = p
-            .plan_with_profile(profile(31, false), &[])
+            .plan_with_profile(BuildProfile::for_tests(31, false), &[])
             .unwrap_err()
             .to_string();
         assert!(error.contains("ucom cannot build for"), "{error}");
@@ -405,7 +393,9 @@ mod tests {
     #[test]
     fn batch_command_with_a_profile() {
         let p = TestProject::new("plan-batch-profile");
-        let plan = p.plan_with_profile(profile(2, true), &[]).unwrap();
+        let plan = p
+            .plan_with_profile(BuildProfile::for_tests(2, true), &[])
+            .unwrap();
 
         let command = plan.batch_command(&p.project, Path::new("Unity"), Path::new("result.json"));
 

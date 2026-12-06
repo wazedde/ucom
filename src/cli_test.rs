@@ -25,6 +25,24 @@ pub struct TestArguments {
     #[arg(short = 't', long, value_name = "NAME", ignore_case = true)]
     pub target: Option<Platform>,
 
+    /// Run the tests with a build profile (Unity 6 and newer) active: its platform and scripting
+    /// defines. Instead of --target.
+    ///
+    /// A profile name or asset file name without '.asset' (case ignored), or the asset's path.
+    /// For tests in a player, the profile must be for that platform. The test player itself is
+    /// built by the Test Framework, without the profile's scenes and player settings.
+    #[arg(long, value_name = "NAME|PATH", conflicts_with = "target")]
+    pub profile: Option<String>,
+
+    /// Deactivate a build profile left active in the project before the tests run.
+    ///
+    /// Without --profile, a build profile that is still active in the project would decide the
+    /// platform and scripting defines of the tests; ucom refuses to run them then. With --force,
+    /// ucom first runs Unity once to deactivate it, with the builder script ('UnityBuilder.cs')
+    /// added for that run if the project does not have it.
+    #[arg(short = 'f', long)]
+    pub force: bool,
+
     /// Control the level of detail for displaying test results in the console.
     #[arg(
         long = "results",
