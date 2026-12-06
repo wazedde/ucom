@@ -1,11 +1,11 @@
 mod build_log;
 mod editor;
 mod plan;
+mod profile;
 mod progress;
 mod result;
 mod script;
 
-use std::fmt::Display;
 use std::fs;
 use std::path::Path;
 use std::process::Command;
@@ -33,9 +33,12 @@ use crate::utils::status_line::print_status;
 use crate::utils::warn_non_fatal;
 
 use crate::utils::remove_old_log_file;
-use build_log::log_errors;
+use build_log::unity_failure;
 use editor::build_via_editor;
 use plan::BuildPlan;
+use profile::{
+    deactivate, deactivate_command, leftover_profile, leftover_profile_error, requested_profile,
+};
 use progress::LogView;
 use result::{BuildResult, PollIntervals, Waited, report_build_result, wait_for_result};
 use script::inject_build_script;
@@ -44,22 +47,25 @@ use script::inject_build_script;
 pub fn build_project(arguments: &BuildArguments) -> anyhow::Result<()> {
     let start_time = Instant::now();
     let setup = ProjectSetup::new(&arguments.project.dir)?;
-    let plan = BuildPlan::new(arguments, &setup.project)?;
+    let profile = arguments
+        .profile
+        .as_deref()
+        .map(|value| requested_profile(&setup, value))
+        .transpose()?;
+    let plan = BuildPlan::new(arguments, &setup.project, profile)?;
     let verbosity = plan.verbosity;
 
     let editor_pid = find_unity_editor_process(&setup.project);
     if editor_pid.is_some() {
         plan.ensure_open_editor_allows_mode()?;
+        fail_unless_dry_run(&plan, plan.ensure_open_editor_allows_profile())?;
     }
 
     // Every build runs the builder script. A dry run still shows what would be run.
     let builder_usable = ensure_builder_supports(setup.unity_version)
         .and_then(|()| ensure_builder_current(&setup.project))
         .and_then(|()| ensure_builder_installed_if_needed(&plan, &setup, editor_pid.is_some()));
-    match builder_usable {
-        Err(e) if plan.args.dry_run => warn_non_fatal!("{e:#}"),
-        result => result?,
-    }
+    fail_unless_dry_run(&plan, builder_usable)?;
 
     // If the project is open in the Unity editor, build there via IPC.
     if let Some(editor_pid) = editor_pid {
@@ -72,15 +78,38 @@ pub fn build_project(arguments: &BuildArguments) -> anyhow::Result<()> {
     let result_file = std::env::temp_dir().join(format!("ucom-build-{}.json", Uuid::new_v4()));
     let build_command = plan.batch_command(&setup.project, &editor_path, &result_file);
 
+    // A build profile left active would decide the platform and scripting defines of a build
+    // without --profile. --profile replaces it.
+    let leftover = plan
+        .profile
+        .is_none()
+        .then(|| leftover_profile(&setup))
+        .flatten();
+    let deactivation = match leftover {
+        Some(active) if !plan.args.force => {
+            fail_unless_dry_run(&plan, Err(leftover_profile_error(&active)))?;
+            None
+        }
+        leftover => leftover,
+    };
+
     if plan.args.dry_run {
+        if deactivation.is_some() {
+            let command = deactivate_command(&setup.project, &editor_path);
+            println!("{}", build_command_line(&command));
+        }
         println!("{}", build_command_line(&build_command));
         return Ok(());
     }
-    print_command_if_verbose(&build_command, verbosity);
-    announce_build("Building", &plan, &setup);
 
     // Removes a temporary build script when dropped, including on Ctrl+C and early returns.
     let injected_script = inject_build_script(&setup.project, plan.args.inject, verbosity)?;
+    if let Some(active) = deactivation {
+        deactivate(&setup.project, &editor_path, &active, verbosity)?;
+    }
+
+    print_command_if_verbose(&build_command, verbosity);
+    announce_build("Building", &plan, &setup);
 
     remove_old_log_file(&plan.log_path)?;
     let copies_log = plan.unity_log_path != plan.log_path;
@@ -131,14 +160,27 @@ pub fn build_project(arguments: &BuildArguments) -> anyhow::Result<()> {
             // scripts do not compile. Its log says why, unless it failed before logging an
             // error; then its exit code and stderr are all there is. Errors printed while Unity
             // ran are only counted.
-            let shown = summary.as_ref().map_or(&[][..], |s| &s.errors);
-            Err(
-                log_errors(&plan.log_path, shown).unwrap_or_else(|| match exit {
+            Err(unity_failure(
+                &plan.log_path,
+                summary.as_ref(),
+                || match exit {
                     Err(e) => e.into(),
                     Ok(()) => anyhow!("Unity exited without a build result"),
-                }),
-            )
+                },
+            ))
         }
+    }
+}
+
+/// Returns `result`; in a dry run, which still shows what would be run, an error is only a
+/// warning.
+fn fail_unless_dry_run(plan: &BuildPlan, result: anyhow::Result<()>) -> anyhow::Result<()> {
+    match result {
+        Err(e) if plan.args.dry_run => {
+            warn_non_fatal!("{e:#}");
+            Ok(())
+        }
+        result => result,
     }
 }
 
@@ -238,10 +280,16 @@ fn run_build(
 }
 
 /// Describes a build for the lines that announce it and report its outcome.
-fn build_description(setup: &ProjectSetup, target: impl Display) -> String {
+fn build_description(plan: &BuildPlan, setup: &ProjectSetup) -> String {
+    let profile = plan
+        .profile
+        .as_ref()
+        .map(|p| format!(", build profile '{}'", p.name))
+        .unwrap_or_default();
     format!(
-        "Unity {} {target} project in {}",
+        "Unity {} {} project in {}{profile}",
         setup.unity_version,
+        plan.target,
         setup.project.normalized_display()
     )
 }
@@ -264,7 +312,7 @@ fn finish_build(
     print_status(
         tone,
         label,
-        format_args!("building {}", build_description(setup, plan.args.target)),
+        format_args!("building {}", build_description(plan, setup)),
     );
     print_report(tone);
     print_status(
@@ -282,11 +330,7 @@ fn finish_build(
 /// Prints the line that announces a build, unless quiet.
 fn announce_build(label: &str, plan: &BuildPlan, setup: &ProjectSetup) {
     if !plan.verbosity.is_quiet() {
-        print_status(
-            Tone::Info,
-            label,
-            build_description(setup, plan.args.target),
-        );
+        print_status(Tone::Info, label, build_description(plan, setup));
     }
 }
 

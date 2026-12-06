@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use crate::cli::ProjectArg;
-use clap::{Args, ValueEnum};
+use clap::{ArgGroup, Args, ValueEnum};
 
 use crate::cli_platform::Platform;
 use serde::Serialize;
@@ -11,14 +11,23 @@ use strum::AsRefStr;
 const UNITY_BUILD_OPTIONS: &str = "Unity Build Options";
 
 #[derive(Args, Debug)]
+#[command(group(ArgGroup::new("platform_or_profile").required(true).args(["target", "profile"])))]
 pub struct BuildArguments {
     /// Target platform to build the project for (e.g., win64, android, webgl).
     #[arg(
         value_name = "PLATFORM",
         value_parser = Platform::buildable(),
-        ignore_case = true,
+        ignore_case = true
     )]
-    pub target: Platform,
+    pub target: Option<Platform>,
+
+    /// Build with a build profile (Unity 6 and newer): its platform, scenes, scripting defines
+    /// and player settings. Instead of PLATFORM.
+    ///
+    /// A profile name or asset file name without '.asset' (case ignored), or the asset's path.
+    /// Profiles can be anywhere in 'Assets'; 'ucom info' lists them.
+    #[arg(long, value_name = "NAME|PATH")]
+    pub profile: Option<String>,
 
     #[command(flatten)]
     pub project: ProjectArg,
@@ -148,11 +157,15 @@ pub struct BuildArguments {
     #[arg(short = 'n', long)]
     pub dry_run: bool,
 
-    /// Allow disruptive operations when the Unity editor is already open.
+    /// Allow disruptive operations: switching platforms or exiting Play Mode in an open editor,
+    /// and deactivating a build profile left active in the project.
     ///
-    /// This flag permits ucom to automatically switch build platforms (which triggers asset reimport)
-    /// or exit Play Mode when necessary to perform the build. Without this flag, ucom will return
-    /// an error if such operations would be required.
+    /// When the Unity editor is already open, this permits ucom to switch build platforms (which
+    /// triggers asset reimport) or exit Play Mode when necessary to perform the build.
+    ///
+    /// Without --profile, a build profile that is still active in the project would decide the
+    /// build's platform and scripting defines; ucom refuses to build then. With --force, ucom
+    /// first runs Unity once to deactivate it.
     #[arg(short = 'f', long)]
     pub force: bool,
 

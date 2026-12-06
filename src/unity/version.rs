@@ -178,6 +178,11 @@ impl Serialize for Version {
 }
 
 impl Version {
+    /// Whether this Unity version has build profiles (Unity 6 and newer).
+    pub const fn supports_build_profiles(self) -> bool {
+        self.major >= 6000
+    }
+
     /// Returns whether both versions have the same major and minor version.
     pub const fn same_minor(self, other: Self) -> bool {
         self.major == other.major && self.minor == other.minor

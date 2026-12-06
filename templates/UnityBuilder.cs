@@ -14,8 +14,12 @@ using System.Text;
 using JetBrains.Annotations;
 using UnityEditor;
 using UnityEditor.Build.Reporting;
+#if UNITY_6000_0_OR_NEWER
+using UnityEditor.Build.Profile;
+#endif
 using UnityEngine;
 using Debug = UnityEngine.Debug;
+using Object = UnityEngine.Object;
 
 // ReSharper disable once CheckNamespace
 namespace Ucom
@@ -33,6 +37,7 @@ namespace Ucom
         private const string PreBuildArgs = "--ucom-pre-build-args"; // Passed to the UcomPreProcessBuild method.
         private const string AddDefinesArg = "--ucom-add-defines"; // Extra scripting define symbols, ';'-separated.
         private const string ResultFileArg = "--ucom-result-file"; // Where Build() writes its ResultFile.
+        private const string BuildProfileArg = "--ucom-build-profile"; // The asset path of the build profile to build with.
 
         // The supported build targets: their directory in Builds/ and the extension of the build output.
         // A null extension means the output is a directory.
@@ -96,9 +101,31 @@ namespace Ucom
                     Fail($"Invalid build options: {BuildOptionsArg} {optionsValue}");
             }
 
+            // ucom starts Unity with -activeBuildProfile, so the profile is active and the scripts compiled with it.
+            Object buildProfile = null;
+            string[] scenes = null;
+            if (args.TryGetArgValue(BuildProfileArg, out var profilePath))
+            {
+#if UNITY_6000_0_OR_NEWER
+                var profile = AssetDatabase.LoadAssetAtPath<BuildProfile>(profilePath);
+                if (profile == null)
+                    Fail($"Build profile '{profilePath}' could not be loaded.");
+                else if (BuildProfile.GetActiveBuildProfile() != profile)
+                    Fail($"Build profile '{profilePath}' is not the active build profile.");
+                else
+                {
+                    buildProfile = profile;
+                    scenes = EnabledScenePaths(profile.GetScenesForBuild());
+                }
+#else
+                Fail("Build profiles require Unity 6 or newer.");
+#endif
+            }
+
             if (result.status == "failed")
                 return;
 
+            scenes ??= GetActiveScenes();
             if (!TryGetBuildLocationPath(outputDirectory, Application.productName, active, out var path))
             {
                 SetFailed(result, builderLines, "BUILD_FAILED", $"Build target '{active}' is not supported for building.");
@@ -110,7 +137,7 @@ namespace Ucom
                 preBuildArgs = "";
             args.TryGetArgValue("-logFile", out var logFile);
 
-            BuildPlayer(path, GetActiveScenes(), active, options, extraScriptingDefines, preBuildArgs, logFile, result, builderLines);
+            BuildPlayer(path, scenes, active, buildProfile, options, extraScriptingDefines, preBuildArgs, logFile, result, builderLines);
         }
 
         /// <summary>Builds the application for the <see cref="EditorUserBuildSettings.activeBuildTarget"/>.</summary>
@@ -133,6 +160,7 @@ namespace Ucom
                 () => BuildPlayer(locationPathName,
                     scenes,
                     EditorUserBuildSettings.activeBuildTarget,
+                    null,
                     options,
                     extraScriptingDefines,
                     preBuildArgs,
@@ -140,6 +168,24 @@ namespace Ucom
                     result,
                     builderLines));
             return result.status == "success";
+        }
+
+        /// <summary>This method is called by ucom to deactivate a build profile left active in the project.</summary>
+        /// <remarks>
+        /// It changes the scripting defines, so the scripts compile again; ucom builds in a Unity run of its own
+        /// afterwards. ucom checks the outcome in Library/EditorUserBuildSettings.asset.
+        /// </remarks>
+        [UsedImplicitly]
+        public static void DeactivateBuildProfile()
+        {
+#if UNITY_6000_0_OR_NEWER
+            var profile = BuildProfile.GetActiveBuildProfile();
+            if (profile == null)
+                return;
+
+            BuildProfile.SetActiveBuildProfile(null);
+            Log($"[Builder] Deactivated build profile '{AssetDatabase.GetAssetPath(profile)}'.");
+#endif
         }
 
         /// <summary>Runs <paramref name="build"/>, an exception failing the result, then logs the "[Builder]" lines.</summary>
@@ -162,10 +208,15 @@ namespace Ucom
         /// "[Builder]" lines (errors and the build report) to <paramref name="builderLines"/>. Exceptions are left to
         /// the caller.
         /// </summary>
+        /// <param name="buildProfile">
+        /// The build profile (Unity 6 and newer) to build with, or <c>null</c>. It must be the active one; its own
+        /// scenes are in <paramref name="scenes"/>, and <paramref name="extraScriptingDefines"/> is ignored.
+        /// </param>
         /// <param name="logFile">The log file to mention in the build report, or <c>null</c>.</param>
         internal static void BuildPlayer(string locationPathName,
             string[] scenes,
             BuildTarget target,
+            Object buildProfile,
             BuildOptions options,
             string[] extraScriptingDefines,
             string preBuildArgs,
@@ -187,14 +238,7 @@ namespace Ucom
             }
 
             var buildStart = EditorApplication.timeSinceStartup;
-            var report = BuildPipeline.BuildPlayer(new BuildPlayerOptions
-            {
-                scenes = scenes,
-                extraScriptingDefines = extraScriptingDefines,
-                options = options,
-                locationPathName = locationPathName,
-                target = target,
-            });
+            var report = RunBuildPipeline(locationPathName, scenes, target, buildProfile, options, extraScriptingDefines);
 
             var summary = report.summary;
             var succeeded = summary.result == BuildResult.Succeeded;
@@ -210,6 +254,36 @@ namespace Ucom
             result.message = succeeded ? "Build completed successfully" : "Build failed.";
 
             builderLines.Append(FormatBuildResult(report, logFile));
+        }
+
+        /// <summary>Builds with Unity's build pipeline: with the whole build profile if there is one.</summary>
+        private static BuildReport RunBuildPipeline(string locationPathName,
+            string[] scenes,
+            BuildTarget target,
+            Object buildProfile,
+            BuildOptions options,
+            string[] extraScriptingDefines)
+        {
+#if UNITY_6000_0_OR_NEWER
+            // BuildPlayerOptions would follow the profile's scenes, but not its development and player settings.
+            if (buildProfile is BuildProfile profile)
+            {
+                return BuildPipeline.BuildPlayer(new BuildPlayerWithProfileOptions
+                {
+                    buildProfile = profile,
+                    locationPathName = locationPathName,
+                    options = options,
+                });
+            }
+#endif
+            return BuildPipeline.BuildPlayer(new BuildPlayerOptions
+            {
+                scenes = scenes,
+                extraScriptingDefines = extraScriptingDefines,
+                options = options,
+                locationPathName = locationPathName,
+                target = target,
+            });
         }
 
         /// <summary>Marks the result as failed and adds an error line for the build log.</summary>
@@ -338,8 +412,11 @@ namespace Ucom
 
         /// <summary>Returns the paths of the active scenes in the build settings.</summary>
         [JetBrains.Annotations.NotNull]
-        public static string[] GetActiveScenes() =>
-            EditorBuildSettings.scenes.Where(scene => scene.enabled).Select(scene => scene.path).ToArray();
+        public static string[] GetActiveScenes() => EnabledScenePaths(EditorBuildSettings.scenes);
+
+        /// <summary>Returns the paths of the enabled scenes among <paramref name="scenes"/>.</summary>
+        private static string[] EnabledScenePaths(IEnumerable<EditorBuildSettingsScene> scenes) =>
+            scenes.Where(scene => scene.enabled).Select(scene => scene.path).ToArray();
 
         /// <summary>Tries to get <c>Builds/&lt;type&gt;/&lt;target&gt;</c> for the active build target.</summary>
         /// <returns>True if current build target is supported; False otherwise.</returns>
@@ -779,6 +856,7 @@ namespace Ucom
             UnityBuilder.BuildPlayer(path,
                 UnityBuilder.GetActiveScenes(),
                 target,
+                null,
                 (BuildOptions)cmd.build_options,
                 null,
                 cmd.pre_build_args,

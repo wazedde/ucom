@@ -20,6 +20,15 @@ const FAKE_MODE: &str = "UCOM_FAKE_UNITY";
 /// The Unity version of the test projects. It must be supported by the builder scripts.
 const UNITY_VERSION: &str = "6000.0.1f1";
 
+/// The development build profile of `test-projects/unity6`, added by `TestEnv::add_build_profile`.
+const PROFILE_PATH: &str = "Assets/Profiles/macOS Development.asset";
+
+/// `Library/EditorUserBuildSettings.asset` with that profile active, and with none.
+const SETTINGS_WITH_PROFILE: &[u8] =
+    include_bytes!("../src/unity/test_data/EditorUserBuildSettings-6000.6-profile.asset");
+const SETTINGS_WITHOUT_PROFILE: &[u8] =
+    include_bytes!("../src/unity/test_data/EditorUserBuildSettings-6000.6.asset");
+
 fn main() -> ExitCode {
     match env::var(FAKE_MODE) {
         Ok(mode) => fake::run(&mode),
@@ -69,6 +78,14 @@ const TESTS: &[(&str, fn())] = &[
     (
         "build_without_a_result_reports_unitys_errors",
         build_without_a_result_reports_unitys_errors,
+    ),
+    (
+        "build_with_a_profile_passes_it_to_unity",
+        build_with_a_profile_passes_it_to_unity,
+    ),
+    (
+        "a_leftover_profile_is_refused_or_deactivated_with_force",
+        a_leftover_profile_is_refused_or_deactivated_with_force,
     ),
     #[cfg(unix)]
     (
@@ -265,6 +282,87 @@ fn build_without_a_result_reports_unitys_errors() {
     assert_contains(&stdout(&output), "error CS0103: broken");
     assert_contains(&stdout(&output), "Failed building");
     assert_contains(&stderr(&output), "1 error shown above");
+}
+
+fn build_with_a_profile_passes_it_to_unity() {
+    let env = TestEnv::new("profile");
+    env.install_fake_editor();
+    env.add_build_profile();
+
+    let output = env
+        .ucom(&[
+            "build",
+            "--profile",
+            "macos development",
+            "-p",
+            &env.project_arg(),
+        ])
+        .env(FAKE_MODE, "batch")
+        .output()
+        .unwrap();
+
+    assert_success(&output);
+    assert_contains(&stdout(&output), "build profile 'macOS Development'");
+    // A development profile builds into Debug, for the profile's platform.
+    let log = fs::read_to_string(env.project().join("Logs/Build-OSXUniversal.log")).unwrap();
+    assert_contains(&log, &format!("-activeBuildProfile {PROFILE_PATH}"));
+    assert_contains(&log, &format!("--ucom-build-profile {PROFILE_PATH}"));
+    assert_contains(&log, "--ucom-build-target StandaloneOSX");
+    assert_contains(&log, "Builds/Debug/OSXUniversal");
+    assert!(!log.contains("-buildTarget"), "{log}");
+}
+
+fn a_leftover_profile_is_refused_or_deactivated_with_force() {
+    let env = TestEnv::new("leftover-profile");
+    env.install_fake_editor();
+    env.add_build_profile();
+    let settings = env.project().join("Library/EditorUserBuildSettings.asset");
+    fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    fs::write(&settings, SETTINGS_WITH_PROFILE).unwrap();
+    let build = |extra: &[&str]| {
+        let project = env.project_arg();
+        let mut args = vec!["build", "macos", "-p", &project];
+        args.extend(extra);
+        env.ucom(&args).env(FAKE_MODE, "batch").output().unwrap()
+    };
+
+    let output = build(&[]);
+    assert!(!output.status.success(), "{}", describe(&output));
+    assert_contains(&stderr(&output), "'macOS Development'");
+    assert_contains(&stderr(&output), "--force");
+    assert!(!env.project().join("Logs/Build-OSXUniversal.log").exists());
+
+    // A dry run shows both Unity runs.
+    let output = build(&["--force", "-n"]);
+    assert_success(&output);
+    assert_contains(&stdout(&output), "UnityBuilder.DeactivateBuildProfile");
+    assert_contains(&stdout(&output), "UnityBuilder.Build");
+
+    let output = build(&["--force"]);
+    assert_success(&output);
+    assert_contains(&stdout(&output), "Deactivating");
+    assert_contains(&stdout(&output), "Succeeded building");
+    let log = fs::read_to_string(env.project().join("Logs/ucom-deactivate-profile.log")).unwrap();
+    assert_contains(
+        &log,
+        "-executeMethod Ucom.UnityBuilder.DeactivateBuildProfile",
+    );
+    assert_eq!(fs::read(&settings).unwrap(), SETTINGS_WITHOUT_PROFILE);
+    assert!(
+        env.injected_scripts().is_empty(),
+        "injected script left behind"
+    );
+
+    // With --profile there is nothing to deactivate.
+    fs::write(&settings, SETTINGS_WITH_PROFILE).unwrap();
+    let project = env.project_arg();
+    let output = env
+        .ucom(&["build", "--profile", PROFILE_PATH, "-p", &project])
+        .env(FAKE_MODE, "batch")
+        .output()
+        .unwrap();
+    assert_success(&output);
+    assert!(!stdout(&output).contains("Deactivating"));
 }
 
 fn editor_build_succeeds_and_moves_the_log() {
@@ -561,6 +659,24 @@ impl TestEnv {
         copy_self_to(&exe);
     }
 
+    /// Adds the development build profile of `test-projects/unity6` at [`PROFILE_PATH`].
+    fn add_build_profile(&self) {
+        let path = self.project().join(PROFILE_PATH);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(
+            &path,
+            include_str!("../test-projects/unity6/Assets/Profiles/macOS Development.asset"),
+        )
+        .unwrap();
+        let mut meta = path.into_os_string();
+        meta.push(".meta");
+        fs::write(
+            meta,
+            include_str!("../test-projects/unity6/Assets/Profiles/macOS Development.asset.meta"),
+        )
+        .unwrap();
+    }
+
     /// Installs the builder script, which editor builds require.
     fn add_builder(&self) {
         let output = self
@@ -817,6 +933,7 @@ mod fake {
     ///
     /// - `batch`: writes its arguments to the `-logFile` log, a successful result to
     ///   `--ucom-result-file`, and exits.
+    ///   Started to deactivate the build profile, it writes settings without one instead.
     /// - `batch-stay`: like `batch`, then keeps running, as an editor with a window.
     /// - `batch-no-result`: writes a compile error to the log and exits with 1, without a result,
     ///   as Unity does when the project's scripts do not compile.
@@ -874,6 +991,19 @@ mod fake {
                 }
                 if mode == "batch-no-result" {
                     return ExitCode::FAILURE;
+                }
+                if args
+                    .iter()
+                    .any(|a| a == "Ucom.UnityBuilder.DeactivateBuildProfile")
+                {
+                    let project =
+                        PathBuf::from(arg_after("-projectPath").expect("no -projectPath"));
+                    fs::write(
+                        project.join("Library/EditorUserBuildSettings.asset"),
+                        SETTINGS_WITHOUT_PROFILE,
+                    )
+                    .unwrap();
+                    return ExitCode::SUCCESS;
                 }
                 if matches!(mode, "batch" | "batch-stay") {
                     let result_file = arg_after("--ucom-result-file").expect("no result file");

@@ -103,10 +103,6 @@ fn parse_build_profile(text: &str, path: String, guid: Option<String>) -> Option
     })
 }
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "used by --profile (next steps)")
-)]
 /// Finds the profile that `value` names: an asset path (ending in `.asset` or containing a path
 /// separator), relative to the project or to the current directory, or a profile name or file name
 /// without `.asset`. Case is ignored.
@@ -148,10 +144,6 @@ pub fn resolve_build_profile<'a>(
 /// `value` as an asset path relative to the project, with `/` separators. A path that exists from
 /// the current directory is made relative to the project; anything else is taken as relative to the
 /// project already.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "used by --profile (next steps)")
-)]
 fn project_relative(project: &Path, value: &str) -> String {
     let from_current_dir = std::fs::canonicalize(value).ok().and_then(|path| {
         let project = std::fs::canonicalize(project).ok()?;
@@ -164,19 +156,11 @@ fn project_relative(project: &Path, value: &str) -> String {
         .to_string()
 }
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "used by --profile (next steps)")
-)]
 fn file_stem(path: &str) -> &str {
     let name = path.rsplit('/').next().unwrap_or(path);
     name.strip_suffix(".asset").unwrap_or(name)
 }
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "used by --profile (next steps)")
-)]
 fn list<'a>(profiles: impl Iterator<Item = &'a BuildProfile>) -> String {
     profiles
         .map(|p| format!("  {} ({})", p.name, p.path))

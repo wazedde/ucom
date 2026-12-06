@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use anyhow::{anyhow, bail};
+use anyhow::{Context, anyhow, bail};
 use clap::ValueEnum;
 use path_absolutize::Absolutize;
 
@@ -13,6 +13,7 @@ use crate::cli_build::{BuildArguments, BuildMode, BuildOptions, BuildScriptTarge
 use crate::cli_platform::Platform;
 use crate::commands::unity_command_builder::UnityCommandBuilder;
 use crate::unity::ProjectPath;
+use crate::unity::build_profile::BuildProfile;
 use crate::utils::path_ext::PlatformConsistentPathExt;
 
 /// The method of the builder script (`UnityBuilder.cs`) that builds in a new Unity process.
@@ -61,25 +62,45 @@ pub(super) struct BuildPlan<'a> {
     pub(super) verbosity: Verbosity,
     /// How ucom starts Unity for the build: `--mode`, or `batch`.
     pub(super) mode: BuildMode,
+    /// The platform: PLATFORM, or the platform of the build profile.
+    pub(super) target: Platform,
+    /// The build profile that `--profile` names.
+    pub(super) profile: Option<BuildProfile>,
     script_target: BuildScriptTarget,
 }
 
 impl<'a> BuildPlan<'a> {
-    /// Creates the plan for building `project` with the given arguments.
-    pub(super) fn new(args: &'a BuildArguments, project: &ProjectPath) -> anyhow::Result<Self> {
+    /// Creates the plan for building `project` with the given arguments, and the build profile
+    /// that `--profile` names.
+    pub(super) fn new(
+        args: &'a BuildArguments,
+        project: &ProjectPath,
+        profile: Option<BuildProfile>,
+    ) -> anyhow::Result<Self> {
+        let target = match &profile {
+            Some(p) => p.build_target.platform().ok_or_else(|| {
+                anyhow!(
+                    "ucom cannot build for {} (build profile '{}')",
+                    p.build_target,
+                    p.name
+                )
+            })?,
+            None => args.target.context("No platform or build profile given")?,
+        };
         let options = option_flags(args);
-        let log_path = resolve_log_path(args.log_file.as_deref(), args.target, project)?;
+        let log_path = resolve_log_path(args.log_file.as_deref(), target, project)?;
         let mode = args.mode.unwrap_or(BuildMode::Batch);
-        let script_target = args
-            .target
+        let script_target = target
             .build_script_target()
-            .ok_or_else(|| anyhow!("ucom cannot build for {}", args.target))?;
+            .ok_or_else(|| anyhow!("ucom cannot build for {target}"))?;
+        let development = options.contains(BuildOptions::Development)
+            || profile.as_ref().is_some_and(|p| p.development);
         Ok(Self {
             args,
             output_path: resolve_output_path(
                 args.build_path.as_deref(),
-                options.contains(BuildOptions::Development),
-                args.target,
+                development,
+                target,
                 project,
             )?,
             log_path: log_path.clone(),
@@ -91,6 +112,8 @@ impl<'a> BuildPlan<'a> {
             options,
             verbosity: args.output.verbosity(),
             mode,
+            target,
+            profile,
             script_target,
         })
     }
@@ -113,6 +136,18 @@ impl<'a> BuildPlan<'a> {
         }
     }
 
+    /// Returns an error if the build uses a build profile, which a build in the open editor cannot
+    /// do yet.
+    pub(super) fn ensure_open_editor_allows_profile(&self) -> anyhow::Result<()> {
+        if self.profile.is_some() {
+            bail!(
+                "Building with --profile in the open Unity editor is not supported yet. Close the \
+                 editor to build in a new Unity process."
+            );
+        }
+        Ok(())
+    }
+
     /// Returns the build target as the name of `UnityEditor.BuildTarget`.
     pub(super) const fn script_target(&self) -> BuildScriptTarget {
         self.script_target
@@ -132,8 +167,13 @@ impl<'a> BuildPlan<'a> {
         result_file: &Path,
     ) -> Command {
         let mut builder = UnityCommandBuilder::new(editor_exe.to_path_buf())
-            .with_project_path(project.to_path_buf())
-            .with_build_target(self.args.target)
+            .with_project_path(project.to_path_buf());
+        // A profile sets the platform too; Unity makes it active before the scripts compile.
+        builder = match &self.profile {
+            Some(profile) => builder.with_build_profile(&profile.path),
+            None => builder.with_build_target(self.target),
+        };
+        builder = builder
             .with_log_file(&self.unity_log_path)
             .add_arg("-executeMethod")
             .add_arg(BUILD_FUNCTION)
@@ -143,6 +183,12 @@ impl<'a> BuildPlan<'a> {
             .add_arg(&self.output_path)
             .add_arg("--ucom-build-target")
             .add_arg(self.script_target().as_ref());
+
+        if let Some(profile) = &self.profile {
+            builder = builder
+                .add_arg("--ucom-build-profile")
+                .add_arg(&profile.path);
+        }
 
         if !self.options.is_empty() {
             builder = builder
@@ -245,6 +291,7 @@ fn option_flags(args: &BuildArguments) -> BuildOptionFlags {
 mod tests {
     use super::*;
     use crate::cli::{Cli, Command as CliCommand};
+    use crate::unity::build_target::UnityBuildTarget;
     use crate::utils::test_util::{TempDir, temp_project};
     use clap::Parser;
 
@@ -262,18 +309,129 @@ mod tests {
 
         /// Parses `ucom build <target> -p <project> <rest...>` with the real CLI and creates its plan.
         fn plan(&self, args: &[&str]) -> anyhow::Result<BuildPlan<'static>> {
-            let project = self.project.to_string_lossy().into_owned();
             let (target, rest) = args.split_first().unwrap();
-            let argv = ["ucom", "build", target, "-p", project.as_str()]
+            self.parse_plan(&[target], rest, None)
+        }
+
+        /// Parses `ucom build --profile <profile.name> -p <project> <rest...>` and creates its plan
+        /// with `profile`.
+        fn plan_with_profile(
+            &self,
+            profile: BuildProfile,
+            rest: &[&str],
+        ) -> anyhow::Result<BuildPlan<'static>> {
+            let name = profile.name.clone();
+            self.parse_plan(&["--profile", &name], rest, Some(profile))
+        }
+
+        /// Parses `ucom build <leading...> -p <project> <rest...>` and creates its plan.
+        fn parse_plan(
+            &self,
+            leading: &[&str],
+            rest: &[&str],
+            profile: Option<BuildProfile>,
+        ) -> anyhow::Result<BuildPlan<'static>> {
+            let project = self.project.to_string_lossy().into_owned();
+            let argv = ["ucom", "build"]
                 .into_iter()
+                .chain(leading.iter().copied())
+                .chain(["-p", project.as_str()])
                 .chain(rest.iter().copied());
             let cli = Cli::try_parse_from(argv).unwrap();
             let Some(CliCommand::Build(build_args)) = cli.command else {
                 panic!("not parsed as a build command");
             };
             // Leaked so the plan can borrow the arguments for the rest of the test.
-            BuildPlan::new(Box::leak(Box::new(build_args)), &self.project)
+            BuildPlan::new(Box::leak(Box::new(build_args)), &self.project, profile)
         }
+    }
+
+    fn profile(build_target: i32, development: bool) -> BuildProfile {
+        BuildProfile {
+            path: "Assets/Profiles/macOS Development.asset".to_string(),
+            name: "macOS Development".to_string(),
+            guid: Some("41ec2f6aab2e64c41ab83d56e1621811".to_string()),
+            build_target: UnityBuildTarget(build_target),
+            development,
+        }
+    }
+
+    #[test]
+    fn a_profile_sets_the_platform_and_its_development_setting_the_directory() {
+        let p = TestProject::new("plan-profile-paths");
+        let plan = p.plan_with_profile(profile(2, true), &[]).unwrap();
+
+        assert_eq!(plan.target, Platform::MacOs);
+        assert_eq!(
+            plan.output_path,
+            p.project.join("Builds").join("Debug").join("OSXUniversal")
+        );
+        assert_eq!(
+            plan.log_path,
+            p.project.join("Logs").join("Build-OSXUniversal.log")
+        );
+
+        let plan = p.plan_with_profile(profile(2, false), &[]).unwrap();
+        assert_eq!(
+            plan.output_path,
+            p.project
+                .join("Builds")
+                .join("Release")
+                .join("OSXUniversal")
+        );
+    }
+
+    #[test]
+    fn a_profile_for_a_platform_ucom_cannot_build_is_refused() {
+        let p = TestProject::new("plan-profile-unsupported");
+        // 31: PS4.
+        let error = p
+            .plan_with_profile(profile(31, false), &[])
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("ucom cannot build for"), "{error}");
+        assert!(error.contains("'macOS Development'"), "{error}");
+    }
+
+    #[test]
+    fn a_platform_and_a_profile_conflict() {
+        let p = TestProject::new("plan-profile-conflict");
+        let project = p.project.to_string_lossy().into_owned();
+        let argv = ["ucom", "build", "macos", "--profile", "x", "-p", &project];
+        assert!(Cli::try_parse_from(argv).is_err());
+        assert!(Cli::try_parse_from(["ucom", "build", "-p", &project]).is_err());
+    }
+
+    #[test]
+    fn batch_command_with_a_profile() {
+        let p = TestProject::new("plan-batch-profile");
+        let plan = p.plan_with_profile(profile(2, true), &[]).unwrap();
+
+        let command = plan.batch_command(&p.project, Path::new("Unity"), Path::new("result.json"));
+
+        assert_eq!(
+            command_args(&command),
+            [
+                "-projectPath",
+                &path_arg(&p.project),
+                "-activeBuildProfile",
+                "Assets/Profiles/macOS Development.asset",
+                "-logFile",
+                &path_arg(&plan.log_path),
+                "-batchmode",
+                "-quit",
+                "-executeMethod",
+                "Ucom.UnityBuilder.Build",
+                "--ucom-result-file",
+                "result.json",
+                "--ucom-build-output",
+                &path_arg(&plan.output_path),
+                "--ucom-build-target",
+                "StandaloneOSX",
+                "--ucom-build-profile",
+                "Assets/Profiles/macOS Development.asset",
+            ]
+        );
     }
 
     #[test]
@@ -388,7 +546,7 @@ mod tests {
         let Some(CliCommand::Build(args)) = Cli::try_parse_from(argv).unwrap().command else {
             panic!("not parsed as a build command");
         };
-        let plan = BuildPlan::new(&args, &p.project).unwrap();
+        let plan = BuildPlan::new(&args, &p.project, None).unwrap();
 
         assert_eq!(plan.options.bits(), 1 | 0x200);
     }

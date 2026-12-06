@@ -24,6 +24,7 @@ pub struct UnityCommandBuilder {
     editor_path: PathBuf,
     project_path: Option<PathBuf>,
     build_target: Option<String>,
+    build_profile: Option<String>,
     batch_mode: bool,
     no_graphics: bool,
     quit: bool,
@@ -41,6 +42,7 @@ impl UnityCommandBuilder {
             editor_path,
             project_path: None,
             build_target: None,
+            build_profile: None,
             batch_mode: false,
             no_graphics: false,
             quit: false,
@@ -58,6 +60,13 @@ impl UnityCommandBuilder {
     /// Set the build target. This will add `-buildTarget <target>` to the command.
     pub fn with_build_target(mut self, target: impl AsRef<str>) -> Self {
         self.build_target = Some(target.as_ref().to_string());
+        self
+    }
+
+    /// Set the active build profile, an asset path. This will add `-activeBuildProfile <path>` to
+    /// the command.
+    pub fn with_build_profile(mut self, path: impl AsRef<str>) -> Self {
+        self.build_profile = Some(path.as_ref().to_string());
         self
     }
 
@@ -108,6 +117,10 @@ impl UnityCommandBuilder {
 
         if let Some(target) = self.build_target {
             cmd.args(["-buildTarget", &target]);
+        }
+
+        if let Some(profile) = self.build_profile {
+            cmd.args(["-activeBuildProfile", &profile]);
         }
 
         if let Some(log_file) = self.log_file {

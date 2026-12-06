@@ -7,6 +7,7 @@ use std::path::Path;
 use anyhow::anyhow;
 use itertools::Itertools;
 
+use super::progress::BuildSummary;
 use crate::utils::path_ext::PlatformConsistentPathExt;
 
 /// Returns the lines of a log file.
@@ -102,6 +103,17 @@ pub(super) fn log_errors(log_file: &Path, shown: &[String]) -> Option<anyhow::Er
             Some(anyhow!(error_list))
         }
     }
+}
+
+/// Returns the error for a Unity run that failed: the error lines of its log, leaving out those
+/// printed while it ran (`summary`), or `fallback` if the log has none.
+pub(super) fn unity_failure(
+    log_file: &Path,
+    summary: Option<&BuildSummary>,
+    fallback: impl FnOnce() -> anyhow::Error,
+) -> anyhow::Error {
+    let shown = summary.map_or(&[][..], |s| &s.errors);
+    log_errors(log_file, shown).unwrap_or_else(fallback)
 }
 
 /// Returns true if the line is certainly a build error, to print while Unity builds. Stricter than

@@ -288,7 +288,9 @@ impl ProjectPath {
     /// The build profiles anywhere in the project's `Assets`, or `None` if its Unity version does
     /// not support them (before Unity 6).
     pub fn build_profiles(&self, version: Version) -> Option<Vec<BuildProfile>> {
-        (version.major >= 6000).then(|| find_build_profiles(self))
+        version
+            .supports_build_profiles()
+            .then(|| find_build_profiles(self))
     }
 
     /// Checks if the directory contains a Unity project.
