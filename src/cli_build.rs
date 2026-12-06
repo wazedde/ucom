@@ -16,7 +16,6 @@ pub struct BuildArguments {
     #[arg(
         value_name = "PLATFORM",
         value_parser = Platform::buildable(),
-        env = crate::cli::ENV_BUILD_TARGET,
         ignore_case = true,
     )]
     pub target: Platform,

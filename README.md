@@ -253,7 +253,6 @@ These work after the name of a command they apply to:
 ## Environment Variables
 
 - `UCOM_EDITOR_DIR` - Override Unity editor installation path
-- `UCOM_BUILD_TARGET` - Default build target
 - `UCOM_PACKAGE_LEVEL` - Package info detail level (none, custom, registry, all)
 - `NO_COLOR` - Non-empty: no colour with `--color auto` (the default)
 - `CLICOLOR_FORCE` - Non-empty: colour also in pipes and files with `--color auto`; `NO_COLOR` still wins

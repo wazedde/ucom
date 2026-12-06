@@ -103,7 +103,6 @@ impl QuietArg {
     }
 }
 
-pub const ENV_BUILD_TARGET: &str = "UCOM_BUILD_TARGET";
 pub const ENV_PACKAGE_LEVEL: &str = "UCOM_PACKAGE_LEVEL";
 
 /// Colours for clap's help and error output, as cargo uses them: green headings, cyan for what
