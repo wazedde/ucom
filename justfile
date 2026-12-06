@@ -131,3 +131,44 @@ real-unity:
     "$ucom" test playmode -p "$project" --results errors
 
     echo "== All real Unity checks passed"
+
+# Build and test test-projects/unity6 with build profiles, with a real Unity 6000.6 (macOS only; needs that editor
+# installed). The Unity editor must not have the project open.
+[group('unity')]
+real-unity6:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    cargo build -q
+    ucom=target/debug/ucom
+    project=test-projects/unity6
+    out=$(mktemp -d)
+    trap 'rm -rf "$out"; rm -f "$project"/tests-*.xml' EXIT
+    # Fails with the output unless the command's output contains the text.
+    expect() { local text=$1; shift; local output; output=$("$@" 2>&1) || true
+        grep -qF -- "$text" <<<"$output" || { echo "Expected '$text' from: $*" >&2; echo "$output" >&2; exit 1; }; }
+
+    echo "== Installing the current builder script (the project needs it)"
+    "$ucom" add builder --force -p "$project"
+
+    echo "== Build with the development profile: its define and scene"
+    "$ucom" build --profile "macOS Development" -p "$project" -q -o "$out/dev" --log-file "$out/dev.log"
+    grep -q "development profile define: True" "$out/dev.log"
+    grep -q "Opening scene 'Assets/Scenes/Extra.unity'" "$out/dev.log"
+
+    echo "== Build with the release profile: no define"
+    "$ucom" build --profile "macOS Release" -p "$project" -q -o "$out/rel" --log-file "$out/rel.log"
+    grep -q "development profile define: False" "$out/rel.log"
+
+    echo "== A build without --profile is refused while a profile is active"
+    expect "is still active" "$ucom" build macos -p "$project" -q -o "$out/plain"
+
+    echo "== --force deactivates it"
+    "$ucom" build macos -f -p "$project" -q -o "$out/plain" --log-file "$out/plain.log"
+    expect "Build profile: none" "$ucom" info -p "$project"
+
+    echo "== PlayMode tests with and without the development profile"
+    "$ucom" test playmode --profile "macOS Development" -p "$project" --results errors --categories DevelopmentProfile
+    expect "is still active" "$ucom" test playmode -p "$project" --categories NoProfile
+    "$ucom" test playmode -f -p "$project" --results errors --categories NoProfile
+
+    echo "== All real Unity 6 checks passed"

@@ -38,6 +38,7 @@ cargo build --release
 ucom new ~/Projects/MyGame -u 2022.3               # Create new project
 ucom open                                          # Open current project
 ucom open -t ios                                   # Open with iOS target
+ucom open --profile "iOS Release"                  # Open with a build profile active (Unity 6)
 ucom open --upgrade                                # Open and upgrade to latest matching major.minor
 ucom open --upgrade=6000.2                         # Open and upgrade to specific version
 ucom info                                          # Show project info, build target and build profiles
@@ -52,6 +53,7 @@ ucom build webgl -p ~/Projects/MyGame              # Build another project
 ucom build android -d                              # Development build
 ucom build ios --mode editor-quit                  # Build in editor, then quit
 ucom build android --force                         # Allow platform switch in open editor
+ucom build --profile "iOS Release"                 # Build with a build profile (Unity 6)
 ```
 
 ### Testing
@@ -61,6 +63,7 @@ ucom test editmode                                 # Run EditMode tests
 ucom test playmode                                 # Run PlayMode tests
 ucom test android                                  # Run on Android
 ucom test playmode --categories "!Slow;UI"         # Filter by category
+ucom test playmode --profile "iOS Release"         # With a build profile's platform and defines
 ```
 
 ### Unity Version Management
@@ -117,7 +120,7 @@ Requirements:
 
 Flags:
 
-- `-f, --force` - Allow platform switching and play mode exit, and wait for script compilation
+- `-f, --force` - Allow switching the platform or build profile and exiting Play Mode, and wait for script compilation
 - `--pre-build-args` - Passed to the `[UcomPreProcessBuild]` method. As in batch builds, that method runs before every
   build, with an empty argument when `--pre-build-args` is not set
 - `--dry-run` - Show the command that would be sent to the editor, without building
@@ -144,11 +147,12 @@ cannot be used until the build has finished. The build log (`--log-file`) is a c
 for the build, so the Console and `Editor.log` show the build too.
 
 Before building, the watcher checks the editor's state. Without `--force`, a build is refused when the editor is in
-Play Mode, is compiling scripts, or is set to another platform. With `--force`, the watcher:
+Play Mode, is compiling scripts, or is set to another platform or build profile. With `--force`, the watcher:
 
 1. Exits Play Mode, and waits until it has exited
 2. Waits until script compilation has finished
-3. Switches to the build's platform, and waits until the editor has recompiled and reloaded its scripts for it
+3. Switches to the build's platform or build profile, and waits until the editor has recompiled and reloaded its
+   scripts for it
 4. Runs the `[UcomPreProcessBuild]` method, then builds
 
 Because the build waits for the reload, build callbacks (`IPreprocessBuildWithReport` and the like) and the
@@ -163,6 +167,24 @@ Good to know:
   it), switch to Unity so it compiles the script; while the project has compile errors, Unity keeps running the
   previously compiled scripts. Until the watcher runs, or while a dialog in the editor is waiting for an answer,
   `ucom build` waits; it has no timeout, because builds can take a long time
+
+## Build Profiles
+
+In Unity 6 and newer, `build`, `test` and `open` take `--profile <NAME|PATH>` instead of a platform: a profile's
+name or asset file name (case ignored), or its path in the project. Profiles can be anywhere in `Assets`; `ucom info`
+lists them and shows which one is active.
+
+- `build` uses the whole profile: its platform, scenes, scripting defines, player settings and development setting. A
+  development profile builds into `Builds/Debug`
+- `test` uses the profile's platform and scripting defines. For player tests the Unity Test Framework builds the
+  player its own way, without the profile's scenes and player settings; the profile's platform must match the test
+  platform
+- `open` opens the project with the profile active
+
+Unity keeps a profile active after the command, as it keeps a platform switch. A command without `--profile` (for
+`open`, only with `-t`) would then run with that profile's platform and scripting defines, so ucom refuses it.
+`-f, --force` deactivates the profile first: in a Unity run of its own, or, for a build in an open editor, in that
+editor. `test` and `open` cannot deactivate a profile while the project is open in the editor.
 
 ## Build Options
 
@@ -236,6 +258,8 @@ Available options: `Development`, `AllowDebugging`, `ConnectWithProfiler`, `Show
 - `--results <all|errors|none>` - Result detail level
 - `--mode <batch|editor>` - `editor` runs with a window and graphics (dialogs can interrupt the run)
 - `-t, --target <PLATFORM>` - Override build target
+- `--profile <NAME|PATH>` - Run with a build profile instead (see [Build Profiles](#build-profiles))
+- `-f, --force` - Deactivate a build profile left active in the project before the run
 
 ## Common Options
 
