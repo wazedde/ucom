@@ -232,15 +232,19 @@ fn editor_dir_in(parent_dir: &Path, version: Version) -> PathBuf {
 }
 
 impl Version {
+    /// The folder of the editor of this version, whether it is installed or not.
+    pub fn editor_dir(self) -> anyhow::Result<PathBuf> {
+        Ok(editor_dir_in(Installations::editor_parent_dir()?, self))
+    }
+
     /// Returns true if the editor is installed.
     pub fn is_editor_installed(self) -> anyhow::Result<bool> {
-        Ok(editor_dir_in(Installations::editor_parent_dir()?, self).exists())
+        Ok(self.editor_dir()?.exists())
     }
 
     /// Returns the path to the editor executable.
     pub fn editor_executable_path(self) -> anyhow::Result<PathBuf> {
-        let exe_path = editor_dir_in(Installations::editor_parent_dir()?, self)
-            .join(platform::UNITY_EDITOR_EXE);
+        let exe_path = self.editor_dir()?.join(platform::UNITY_EDITOR_EXE);
 
         if exe_path.exists() {
             Ok(exe_path)

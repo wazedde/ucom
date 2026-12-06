@@ -8,6 +8,7 @@ use anyhow::bail;
 use itertools::Itertools;
 use walkdir::WalkDir;
 
+use crate::cli_platform::Platform;
 use crate::unity::build_target::UnityBuildTarget;
 use crate::unity::project::{is_ignored_by_unity, yaml_value};
 use crate::utils::path_ext::PlatformConsistentPathExt;
@@ -34,6 +35,8 @@ pub struct BuildProfile {
     pub build_target: UnityBuildTarget,
     /// Whether the profile makes development builds, if its platform settings say.
     pub development: bool,
+    /// Whether the profile builds a dedicated server (a desktop platform's server subtarget).
+    pub dedicated_server: bool,
 }
 
 #[cfg(test)]
@@ -47,6 +50,7 @@ impl BuildProfile {
             guid: Some("41ec2f6aab2e64c41ab83d56e1621811".to_string()),
             build_target: UnityBuildTarget(build_target),
             development,
+            dedicated_server: false,
         }
     }
 }
@@ -109,12 +113,17 @@ fn parse_build_profile(text: &str, path: String, guid: Option<String>) -> Option
     let build_target = yaml_value(text, "m_BuildTarget")?.parse().ok()?;
     // In the platform's own settings, further down the file.
     let development = yaml_value(text, "m_Development").is_some_and(|value| value == "1");
+    let build_target = UnityBuildTarget(build_target);
+    // `StandaloneBuildSubtarget.Server`; other platforms use the number for something else.
+    let desktop = build_target.platform().is_some_and(Platform::is_desktop);
+    let dedicated_server = desktop && yaml_value(text, "m_Subtarget").is_some_and(|v| v == "1");
     Some(BuildProfile {
         path,
         name,
         guid,
-        build_target: UnityBuildTarget(build_target),
+        build_target,
         development,
+        dedicated_server,
     })
 }
 
@@ -206,6 +215,7 @@ mod tests {
                     guid: Some("41ec2f6aab2e64c41ab83d56e1621811".to_string()),
                     build_target: UnityBuildTarget(2),
                     development: true,
+                    dedicated_server: false,
                 },
                 BuildProfile {
                     path: RELEASE.to_string(),
@@ -213,6 +223,7 @@ mod tests {
                     guid: Some("9c8d76ba3b8ca4559b3e2b5103ca5983".to_string()),
                     build_target: UnityBuildTarget(2),
                     development: false,
+                    dedicated_server: false,
                 },
             ]
         );
@@ -306,6 +317,21 @@ mod tests {
         assert_eq!(profile.name, "iOS: Store");
         assert_eq!(profile.build_target, UnityBuildTarget(9));
         assert!(!profile.development);
+        assert!(!profile.dedicated_server);
+    }
+
+    #[test]
+    fn the_server_subtarget_of_a_desktop_platform_is_a_dedicated_server() {
+        let parse = |target: i32, subtarget: i32| {
+            let text =
+                format!("  m_Name: P\n  m_BuildTarget: {target}\n  m_Subtarget: {subtarget}\n");
+            parse_build_profile(&text, "Assets/p.asset".to_string(), None).unwrap()
+        };
+        // 24: StandaloneLinux64; 1: Server, 2: Player.
+        assert!(parse(24, 1).dedicated_server);
+        assert!(!parse(24, 2).dedicated_server);
+        // 13: Android, where the subtarget is the texture compression.
+        assert!(!parse(13, 1).dedicated_server);
     }
 
     #[test]

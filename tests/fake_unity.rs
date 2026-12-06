@@ -84,6 +84,10 @@ const TESTS: &[(&str, fn())] = &[
         build_without_a_result_reports_unitys_errors,
     ),
     (
+        "build_for_a_platform_without_its_module_is_refused",
+        build_for_a_platform_without_its_module_is_refused,
+    ),
+    (
         "build_with_a_profile_passes_it_to_unity",
         build_with_a_profile_passes_it_to_unity,
     ),
@@ -149,6 +153,32 @@ fn batch_build_succeeds_and_removes_the_injected_script() {
         env.injected_scripts().is_empty(),
         "injected script left behind"
     );
+}
+
+/// A platform whose module the editor does not have is refused before Unity is started; a dry
+/// run only warns.
+fn build_for_a_platform_without_its_module_is_refused() {
+    let env = TestEnv::new("no-module");
+    env.install_fake_editor();
+    let build = |extra: &[&str]| {
+        let project = env.project_arg();
+        let log = env.path_arg("build.log");
+        let mut args = vec!["build", "android", "-p", &project, "--log-file", &log];
+        args.extend(extra);
+        env.ucom(&args).env(FAKE_MODE, "batch").output().unwrap()
+    };
+
+    let output = build(&[]);
+    assert!(!output.status.success(), "{}", describe(&output));
+    assert_contains(
+        &stderr(&output),
+        "Android Build Support module is not installed",
+    );
+    assert!(!env.root.join("build.log").exists(), "Unity was started");
+
+    let output = build(&["-n"]);
+    assert_success(&output);
+    assert_contains(&stderr(&output), "Android Build Support");
 }
 
 fn batch_build_shows_stages_or_with_verbose_the_log() {
@@ -806,14 +836,19 @@ impl TestEnv {
         .unwrap();
     }
 
-    /// Installs this program as the Unity editor in the editor directory, for batch builds.
+    /// Installs this program as the Unity editor in the editor directory, for batch builds, with
+    /// the player folders of the Web and desktop platform modules (not Android).
     fn install_fake_editor(&self) {
-        let exe = self
-            .root
-            .join("Editors")
-            .join(UNITY_VERSION)
-            .join(EDITOR_EXE_SUB_PATH);
-        copy_self_to(&exe);
+        let editor_dir = self.root.join("Editors").join(UNITY_VERSION);
+        copy_self_to(&editor_dir.join(EDITOR_EXE_SUB_PATH));
+        for engine in [
+            "WebGLSupport",
+            "MacStandaloneSupport/Variations/mono",
+            "WindowsStandaloneSupport/Variations/mono",
+            "LinuxStandaloneSupport/Variations/mono",
+        ] {
+            fs::create_dir_all(editor_dir.join("PlaybackEngines").join(engine)).unwrap();
+        }
     }
 
     /// Adds the development build profile of `test-projects/unity6` at [`PROFILE_PATH`].

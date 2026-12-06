@@ -8,6 +8,8 @@ use std::path::Path;
 use itertools::Itertools;
 use serde::Deserialize;
 
+use crate::cli_platform::Platform;
+
 /// The platforms an installed editor can build for and the processor it runs on.
 pub struct EditorModules {
     /// The platforms, sorted by name without regard to case. Includes the platform the editor
@@ -70,6 +72,24 @@ impl EditorModules {
             foreign_architecture: read_architecture(editor_dir),
         }
     }
+
+    /// Whether the editor can build for `platform`: its platform module is installed. Whether it
+    /// has the scripting backend a build uses is left to Unity, which says so itself.
+    pub fn can_build(&self, platform: Platform) -> bool {
+        let name = hub_name(platform);
+        self.platforms.iter().any(|p| p.name == name)
+    }
+}
+
+/// The platform's name in the name of the module `platform` builds with (`Mac` in `Mac Build
+/// Support`).
+pub fn module_name(platform: Platform) -> &'static str {
+    known_platform(platform).module_name
+}
+
+/// The name Unity Hub shows for the module `platform` builds with, such as `Web` for `webgl`.
+pub fn hub_name(platform: Platform) -> &'static str {
+    known_platform(platform).name
 }
 
 /// A platform, and the backend if the module adds one.
@@ -84,8 +104,17 @@ struct KnownPlatform {
     engine: &'static str,
     /// The name as Unity Hub shows it.
     name: &'static str,
+    /// The platform's name in the module's name (`Mac` in `Mac Build Support`).
+    module_name: &'static str,
+    /// ucom's platforms that build with the module.
+    platforms: &'static [Platform],
+}
+
+impl KnownPlatform {
     /// Whether Mono and IL2CPP are separate modules.
-    desktop: bool,
+    fn desktop(&self) -> bool {
+        self.platforms.iter().any(|p| p.is_desktop())
+    }
 }
 
 const KNOWN_PLATFORMS: [KnownPlatform; 9] = [
@@ -93,57 +122,77 @@ const KNOWN_PLATFORMS: [KnownPlatform; 9] = [
         module: "android",
         engine: "AndroidPlayer",
         name: "Android",
-        desktop: false,
+        module_name: "Android",
+        platforms: &[Platform::Android],
     },
     KnownPlatform {
         module: "ios",
         engine: "iOSSupport",
         name: "iOS",
-        desktop: false,
+        module_name: "iOS",
+        platforms: &[Platform::Ios],
     },
     KnownPlatform {
         module: "appletv",
         engine: "AppleTVSupport",
         name: "tvOS",
-        desktop: false,
+        module_name: "tvOS",
+        platforms: &[Platform::TvOs],
     },
     KnownPlatform {
         module: "visionos",
         engine: "VisionOSPlayer",
         name: "visionOS",
-        desktop: false,
+        module_name: "visionOS",
+        platforms: &[],
     },
     KnownPlatform {
         module: "webgl",
         engine: "WebGLSupport",
         name: "Web",
-        desktop: false,
+        module_name: "Web",
+        platforms: &[Platform::WebGl],
     },
     KnownPlatform {
         module: "universal-windows-platform",
         engine: "MetroSupport",
         name: "UWP",
-        desktop: false,
+        module_name: "Universal Windows Platform",
+        platforms: &[Platform::WindowsStore],
     },
     KnownPlatform {
         module: "windows",
         engine: "WindowsStandaloneSupport",
         name: "Windows",
-        desktop: true,
+        module_name: "Windows",
+        platforms: &[Platform::Win32, Platform::Win64],
     },
     KnownPlatform {
         module: "mac",
         engine: "MacStandaloneSupport",
         name: "macOS",
-        desktop: true,
+        module_name: "Mac",
+        platforms: &[Platform::MacOs],
     },
     KnownPlatform {
         module: "linux",
         engine: "LinuxStandaloneSupport",
         name: "Linux",
-        desktop: true,
+        module_name: "Linux",
+        platforms: &[Platform::Linux64],
     },
 ];
+
+/// The module that ucom's `platform` builds with; for `Standalone`, the one of the platform the
+/// editor runs on.
+fn known_platform(platform: Platform) -> &'static KnownPlatform {
+    let host = || KNOWN_PLATFORMS.iter().find(|p| p.name == HOST_PLATFORM);
+    KNOWN_PLATFORMS
+        .iter()
+        .find(|p| p.platforms.contains(&platform))
+        .or_else(host)
+        .expect("the host platform is a known platform")
+}
 
 /// The backend in a module id or player variation name, such as `mac-il2cpp`.
 fn backend_in(name: &str) -> Option<Backend> {
@@ -196,7 +245,7 @@ fn hub_platforms(modules: &[HubModule]) -> Vec<ModulePlatform> {
 /// The platform of a module id.
 fn platform_of_module(id: &str) -> Option<&'static KnownPlatform> {
     KNOWN_PLATFORMS.iter().find(|p| {
-        if p.desktop {
+        if p.desktop() {
             id.strip_prefix(p.module)
                 .is_some_and(|rest| rest.starts_with('-'))
         } else {
@@ -233,7 +282,7 @@ fn playback_engine_platforms(editor_dir: &Path) -> Vec<ModulePlatform> {
         let Some(platform) = KNOWN_PLATFORMS.iter().find(|p| dir_name == p.engine) else {
             continue;
         };
-        if !platform.desktop {
+        if !platform.desktop() {
             platforms.push((platform.name.to_owned(), None));
             continue;
         }
@@ -395,6 +444,42 @@ mod tests {
         let mut expected = vec!["Android", "iOS", "Linux (IL2CPP)", "Web"];
         expected.retain(|p| !p.starts_with(HOST_PLATFORM));
         assert_eq!(platforms(dir.path()), expected);
+    }
+
+    #[test]
+    fn building_needs_the_platform_module() {
+        let dir = TempDir::new("can-build");
+        let engines = dir.path().join("PlaybackEngines");
+        fs::create_dir_all(engines.join("WebGLSupport")).unwrap();
+        fs::create_dir_all(
+            engines.join("WindowsStandaloneSupport/Variations/win64_server_development_mono"),
+        )
+        .unwrap();
+        let modules = EditorModules::read(dir.path());
+
+        assert!(modules.can_build(Platform::WebGl));
+        assert!(!modules.can_build(Platform::Android));
+        // The platform the editor runs on comes with it.
+        assert!(modules.can_build(Platform::Standalone));
+        if HOST_PLATFORM != "Windows" {
+            // A dedicated server player does not build players.
+            assert!(!modules.can_build(Platform::Win64));
+        }
+    }
+
+    #[test]
+    fn every_platform_but_standalone_has_its_own_module() {
+        use clap::ValueEnum;
+
+        for &platform in Platform::value_variants() {
+            let own = KNOWN_PLATFORMS
+                .iter()
+                .any(|p| p.platforms.contains(&platform));
+            assert_eq!(own, platform != Platform::Standalone, "{platform:?}");
+        }
+        assert_eq!(hub_name(Platform::Standalone), HOST_PLATFORM);
+        assert_eq!(module_name(Platform::MacOs), "Mac");
+        assert_eq!(module_name(Platform::WebGl), "Web");
     }
 
     #[test]

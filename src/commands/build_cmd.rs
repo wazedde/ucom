@@ -10,7 +10,7 @@ use std::path::Path;
 use std::process::Command;
 use std::time::Instant;
 
-use anyhow::{Context, anyhow};
+use anyhow::{Context, anyhow, bail};
 use uuid::Uuid;
 
 use crate::cli_build::{BuildArguments, BuildMode, InjectAction};
@@ -19,6 +19,7 @@ use crate::commands::project_setup::ProjectSetup;
 use crate::commands::release_issue::report_version_issues;
 use crate::commands::unity_command_builder::print_command_if_verbose;
 use crate::style_definitions::Tone;
+use crate::unity::editor_modules::{EditorModules, hub_name, module_name};
 use crate::unity::editor_process::comparable_path;
 use crate::unity::find_unity_editor_process;
 use crate::utils::cancel;
@@ -54,6 +55,7 @@ pub fn build_project(arguments: &BuildArguments) -> anyhow::Result<()> {
         .transpose()?;
     let plan = BuildPlan::new(arguments, &setup.project, profile)?;
     let verbosity = plan.verbosity;
+    fail_unless_dry_run(plan.args.dry_run, ensure_platform_installed(&plan, &setup))?;
 
     let editor_pid = find_unity_editor_process(&setup.project);
     if editor_pid.is_some() {
@@ -184,6 +186,34 @@ fn ensure_builder_installed_if_needed(
     } else {
         Ok(())
     }
+}
+
+/// Returns an error if the project's editor does not have the platform module the build needs,
+/// before Unity is started or a command is sent to the open editor. Nothing is refused if the
+/// editor is not in the editor directory, which leaves nothing to read, or for a dedicated server
+/// build profile, whose server module ucom does not count as the platform's.
+fn ensure_platform_installed(plan: &BuildPlan, setup: &ProjectSetup) -> anyhow::Result<()> {
+    if plan.profile.as_ref().is_some_and(|p| p.dedicated_server) {
+        return Ok(());
+    }
+    let Some(editor_dir) = setup.unity_version.editor_dir().ok().filter(|d| d.is_dir()) else {
+        return Ok(());
+    };
+    if EditorModules::read(&editor_dir).can_build(plan.target) {
+        return Ok(());
+    }
+    let platform = hub_name(plan.target);
+    let profile = plan
+        .profile
+        .as_ref()
+        .map(|p| format!(" (build profile '{}')", p.name))
+        .unwrap_or_default();
+    bail!(
+        "Unity {} cannot build for {platform}{profile}: the {} Build Support module is not \
+         installed. Add it in Unity Hub.",
+        setup.unity_version,
+        module_name(plan.target)
+    )
 }
 
 /// Moves the editor log of an earlier session aside (`Editor-prev.log`), as Unity does when it

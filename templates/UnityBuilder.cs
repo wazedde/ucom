@@ -88,10 +88,8 @@ namespace Ucom
             else if (!Enum.TryParse(targetValue, out BuildTarget target))
                 Fail($"Invalid build target: {BuildTargetArg} {targetValue}");
             else if (target != active)
-                // ucom starts Unity with the requested build target, but that fails if it is not installed.
-                Fail(IsTargetInstalled(target)
-                    ? $"Build target '{target}' does not match active build target '{active}'"
-                    : NotInstalledMessage(target));
+                // ucom starts Unity with the requested build target, and has checked that it is installed.
+                Fail($"Build target '{target}' does not match active build target '{active}'");
 
             var options = BuildOptions.None;
             if (args.TryGetArgValue(BuildOptionsArg, out var optionsValue))
@@ -351,12 +349,6 @@ namespace Ucom
         }
 
         /// <summary>Writes a file that ucom reads as JSON, through a temporary file, so ucom never reads half of it.</summary>
-        /// <summary>True if the editor can build for the target: its platform support is installed.</summary>
-        internal static bool IsTargetInstalled(BuildTarget target) =>
-            BuildPipeline.IsBuildTargetSupported(BuildPipeline.GetBuildTargetGroup(target), target);
-
-        internal static string NotInstalledMessage(BuildTarget target) => $"Build target '{target}' is not supported or installed.";
-
         internal static void WriteJsonFile(object value, string path)
         {
             try
@@ -779,9 +771,7 @@ namespace Ucom
                 || !TryGetCommandProfile(cmd, out var profile, out _))
                 return false;
 
-            // A profile for a platform that is not installed is left to ValidateAndBuild, which reports it.
-            var switchProfile = UnityBuilder.ActiveBuildProfile() != profile
-                                && (profile == null || UnityBuilder.IsTargetInstalled(target));
+            var switchProfile = UnityBuilder.ActiveBuildProfile() != profile;
             if (!switchProfile && !NeedsPlatformSwitch(profile, target))
                 return false;
 
@@ -801,9 +791,10 @@ namespace Ucom
             return true;
         }
 
-        /// <summary>True if a command without a build profile needs a platform switch that can be made.</summary>
+        /// <summary>True if a command without a build profile needs a platform switch.</summary>
+        /// <remarks>ucom has checked that the platform is installed.</remarks>
         private static bool NeedsPlatformSwitch(Object profile, BuildTarget target) =>
-            profile == null && target != EditorUserBuildSettings.activeBuildTarget && UnityBuilder.IsTargetInstalled(target);
+            profile == null && target != EditorUserBuildSettings.activeBuildTarget;
 
         /// <summary>The build profile the command builds with, or <c>null</c> for none.</summary>
         /// <returns><c>false</c>, with an error message, if the command's profile does not load.</returns>
@@ -867,9 +858,8 @@ namespace Ucom
             {
                 WriteErrorResult(cmd.uuid,
                     "PROFILE_MISMATCH",
-                    profile != null && !UnityBuilder.IsTargetInstalled(target)
-                        ? UnityBuilder.NotInstalledMessage(target)
-                        : $"The active build profile in the editor is {UnityBuilder.DescribeProfile(activeProfile)}, not {UnityBuilder.DescribeProfile(profile)}.");
+                    $"The active build profile in the editor is {UnityBuilder.DescribeProfile(activeProfile)}, not {UnityBuilder.DescribeProfile(profile)}."
+                    + (profile != null ? " If the switch to it failed, its platform module may not be installed." : ""));
                 return;
             }
 
@@ -888,9 +878,7 @@ namespace Ucom
             {
                 WriteErrorResult(cmd.uuid,
                     "PLATFORM_SWITCH_FAILED",
-                    UnityBuilder.IsTargetInstalled(target)
-                        ? $"Failed to switch from {active} to {target}. This may happen if the user cancelled the operation."
-                        : UnityBuilder.NotInstalledMessage(target));
+                    $"Failed to switch from {active} to {target}. Its platform module may not be installed, or the switch was cancelled.");
                 return;
             }
 

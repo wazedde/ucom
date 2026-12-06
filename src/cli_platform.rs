@@ -59,6 +59,14 @@ impl Platform {
         }
     }
 
+    /// Whether the platform is a desktop one: Windows, macOS or Linux.
+    pub const fn is_desktop(self) -> bool {
+        matches!(
+            self,
+            Self::Win32 | Self::Win64 | Self::MacOs | Self::Linux64
+        )
+    }
+
     /// The platform's name on ucom's command line (`macos`).
     pub fn cli_name(self) -> String {
         self.to_possible_value()
