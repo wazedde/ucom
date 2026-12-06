@@ -5,11 +5,11 @@ use std::ops::Deref;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, anyhow, bail};
-use itertools::Itertools;
 use serde::Deserialize;
 use walkdir::{DirEntry, IntoIter, WalkDir};
 
 use crate::unity::Version;
+use crate::unity::build_profile::{BuildProfile, find_build_profiles};
 use crate::utils::path_ext::PlatformConsistentPathExt;
 use crate::utils::resolve_absolute_dir_path;
 
@@ -23,15 +23,39 @@ pub fn walk_visible_directories(
     WalkDir::new(root)
         .max_depth(max_depth)
         .into_iter()
-        .filter_entry(|de| de.file_type().is_dir() && !is_hidden(de))
+        .filter_entry(|de| de.file_type().is_dir() && !is_ignored_by_unity(de))
 }
 
-/// Returns if the given directory entry is hidden (starts with a dot).
-fn is_hidden(entry: &DirEntry) -> bool {
+/// Returns if Unity ignores the file or directory: hidden (starts with a dot) or ending in `~`.
+pub fn is_ignored_by_unity(entry: &DirEntry) -> bool {
     entry
         .file_name()
         .to_str()
-        .is_some_and(|s| s.starts_with('.'))
+        .is_some_and(|s| s.starts_with('.') || s.ends_with('~'))
+}
+
+/// The value of a `key: value` line in a Unity YAML file, indentation ignored and quotes removed,
+/// if the line has that key.
+pub fn yaml_line_value(line: &str, key: &str) -> Option<String> {
+    let (name, value) = line.split_once(':')?;
+    (name.trim() == key).then(|| unquote_yaml(value.trim()))
+}
+
+/// The value of the first `key: value` line in `text` (see [`yaml_line_value`]).
+pub fn yaml_value(text: &str, key: &str) -> Option<String> {
+    text.lines().find_map(|line| yaml_line_value(line, key))
+}
+
+/// A YAML scalar without the quotes Unity puts around values with special characters: in single
+/// quotes a quote is doubled, in double quotes `\` escapes `"` and `\`.
+fn unquote_yaml(value: &str) -> String {
+    if let Some(inner) = value.strip_prefix('\'').and_then(|v| v.strip_suffix('\'')) {
+        inner.replace("''", "'")
+    } else if let Some(inner) = value.strip_prefix('"').and_then(|v| v.strip_suffix('"')) {
+        inner.replace("\\\"", "\"").replace("\\\\", "\\")
+    } else {
+        value.to_string()
+    }
 }
 
 #[derive(Deserialize, Debug)]
@@ -161,15 +185,15 @@ impl ProjectSettings {
         for line in reader.lines() {
             let line = line?;
             if product_name.is_none() {
-                product_name = Self::try_parse_value("productName", &line).map(str::to_string);
+                product_name = yaml_line_value(&line, "productName");
             }
 
             if company_name.is_none() {
-                company_name = Self::try_parse_value("companyName", &line).map(str::to_string);
+                company_name = yaml_line_value(&line, "companyName");
             }
 
             if bundle_version.is_none() {
-                bundle_version = Self::try_parse_value("bundleVersion", &line).map(str::to_string);
+                bundle_version = yaml_line_value(&line, "bundleVersion");
             }
 
             if product_name.is_some() && company_name.is_some() && bundle_version.is_some() {
@@ -190,12 +214,6 @@ impl ProjectSettings {
                 "Could not find `productName` or `companyName` or `bundleVersion` in `ProjectSettings/ProjectSettings.asset`"
             ),
         }
-    }
-
-    /// Parse the given line as a key-value pair.
-    fn try_parse_value<'a>(key: &str, line: &'a str) -> Option<&'a str> {
-        line.split_once(':')
-            .and_then(|(l, r)| l.trim().eq(key).then_some(r).map(str::trim))
     }
 }
 
@@ -267,42 +285,10 @@ impl ProjectPath {
         }
     }
 
-    /// Checks the project for build profiles.
-    /// TODO: Try to find profiles outside of the default `Assets/Settings/Build Profiles` directory.
-    pub fn build_profiles(&self, version: Version) -> anyhow::Result<BuildProfilesStatus> {
-        if version.major < 6000 {
-            // Build profiles are supported in Unity 6.0 and later.
-            return Ok(BuildProfilesStatus::NotSupported);
-        }
-
-        let profiles_path = Path::new("Assets/Settings/Build Profiles");
-        let full_path = self.join(profiles_path);
-
-        if !full_path.exists() {
-            return Ok(BuildProfilesStatus::NotFound);
-        }
-
-        let profiles = full_path
-            .read_dir()?
-            .filter_map(Result::ok)
-            .filter(|de| de.file_type().is_ok_and(|ft| ft.is_file()))
-            .filter(|de| de.path().extension().and_then(|ext| ext.to_str()) == Some("asset"))
-            .map(|de| profiles_path.join(de.file_name()))
-            .sorted_unstable_by(|a, b| {
-                // Compare paths case-insensitively.
-                let a = a.to_string_lossy();
-                let b = b.to_string_lossy();
-                a.chars()
-                    .flat_map(char::to_lowercase)
-                    .cmp(b.chars().flat_map(char::to_lowercase))
-            })
-            .collect_vec();
-
-        if profiles.is_empty() {
-            Ok(BuildProfilesStatus::NotFound)
-        } else {
-            Ok(BuildProfilesStatus::Available(profiles))
-        }
+    /// The build profiles anywhere in the project's `Assets`, or `None` if its Unity version does
+    /// not support them (before Unity 6).
+    pub fn build_profiles(&self, version: Version) -> Option<Vec<BuildProfile>> {
+        (version.major >= 6000).then(|| find_build_profiles(self))
     }
 
     /// Checks if the directory contains a Unity project.
@@ -311,18 +297,23 @@ impl ProjectPath {
     }
 }
 
-pub enum BuildProfilesStatus {
-    /// Unity version does not support build profiles.
-    NotSupported,
-    /// No build profiles found.
-    NotFound,
-    /// Build profiles found.
-    Available(Vec<PathBuf>),
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn yaml_values_are_unquoted() {
+        assert_eq!(
+            yaml_line_value("  m_Name: 'Bob''s iOS'", "m_Name").unwrap(),
+            "Bob's iOS"
+        );
+        assert_eq!(
+            yaml_line_value("name: \"say \\\"hi\\\"\"", "name").unwrap(),
+            "say \"hi\""
+        );
+        assert_eq!(yaml_line_value("  key: plain", "key").unwrap(), "plain");
+        assert_eq!(yaml_line_value("other: x", "key"), None);
+    }
 
     #[test]
     fn project_settings_are_read() {

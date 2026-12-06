@@ -158,6 +158,9 @@ pub enum Command {
     Install(InstallArguments),
 
     /// Display information about a Unity project.
+    ///
+    /// Shows its Unity version, settings, active build target and build profile, build profiles
+    /// and packages.
     Info(InfoArguments),
 
     /// Check for newer available Unity versions suitable for a project.

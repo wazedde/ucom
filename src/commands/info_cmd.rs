@@ -3,6 +3,8 @@ use crate::cli_info::{InfoArguments, PackagesInfoLevel};
 use crate::commands::output::Mark;
 use crate::commands::release_issue::report_error_description;
 use crate::style_definitions::{Styled, Tone};
+use crate::unity::active_build_settings::ActiveBuildSettings;
+use crate::unity::build_profile::BuildProfile;
 use crate::unity::project::{
     PackageInfo, PackageSource, Packages, PackagesAvailability, ProjectPath, ProjectSettings,
     walk_visible_directories,
@@ -10,7 +12,7 @@ use crate::unity::project::{
 use crate::unity::release_api::{SortedReleases, UpdatePolicy, fetch_latest_releases};
 use crate::unity::release_api_data::ReleaseData;
 use crate::unity::release_api_data::ReleaseIssue;
-use crate::unity::{BuildProfilesStatus, Version, release_notes_url};
+use crate::unity::{Version, release_notes_url};
 use crate::utils;
 use crate::utils::path_ext::PlatformConsistentPathExt;
 use crate::utils::report::{HeaderLevel, Report};
@@ -230,19 +232,14 @@ fn print_project_info(
         }
     }
 
+    let profiles = project.build_profiles(unity_version);
+    let active = print_active_build_settings(project, profiles.as_deref(), report);
+
     if info.issue.has_issue() {
         report_error_description(report, &info.issue);
     }
 
-    // Print the available build profiles
-    let build_profiles = project.build_profiles(unity_version)?;
-    if let BuildProfilesStatus::Available(profiles) = build_profiles {
-        report.blank_line();
-        report.header("Build profiles:", HeaderLevel::H2);
-        for profile in profiles {
-            report.list_item(profile.normalized_display());
-        }
-    }
+    print_build_profiles(profiles.as_deref().unwrap_or_default(), active, report);
 
     if packages_level != PackagesInfoLevel::None {
         print_project_packages(project, unity_version, packages_level, report)?;
@@ -280,6 +277,104 @@ fn latest_release_of_minor(
             })
         })
         .transpose()
+}
+
+/// Prints the build target and build profile the project was last left with, and returns the
+/// active profile if it is among `profiles` (`None` before Unity 6).
+fn print_active_build_settings<'a>(
+    project: &ProjectPath,
+    profiles: Option<&'a [BuildProfile]>,
+    report: &Report,
+) -> Option<&'a BuildProfile> {
+    let settings = match ActiveBuildSettings::read(project) {
+        Ok(Some(settings)) => settings,
+        Ok(None) => {
+            report.list_item(format_args!(
+                "Build target:  {}",
+                "unknown".tone(Tone::Muted)
+            ));
+            return None;
+        }
+        Err(err) => {
+            report.list_item(format_args!(
+                "{m}: {e:#}",
+                m = "Could not read the active build target".tone(Tone::Warning),
+                e = err.tone(Tone::Warning),
+            ));
+            return None;
+        }
+    };
+
+    let target = settings.build_target;
+    if target.platform().is_some() {
+        report.list_item(format_args!(
+            "Build target:  {} ({target})",
+            target.short_name().bold()
+        ));
+    } else {
+        report.list_item(format_args!("Build target:  {}", target.bold()));
+    }
+
+    let profiles = profiles?;
+    let active = settings.active_profile(profiles);
+    match (&settings.build_profile, active) {
+        // Nothing to say about profiles in a project that has none.
+        (None, _) if profiles.is_empty() => report,
+        (None, _) => report.list_item(format_args!("Build profile: {}", "none".tone(Tone::Muted))),
+        (Some(_), Some(profile)) => report.list_item(format_args!(
+            "Build profile: {} ({})",
+            profile.name.bold(),
+            profile.path
+        )),
+        (Some(guid), None) => report.list_item(format_args!(
+            "Build profile: {}",
+            format_args!("not found in Assets (GUID {guid})").tone(Tone::Warning)
+        )),
+    };
+    active
+}
+
+/// Prints the project's build profiles, each with its platform; the active one in bold.
+fn print_build_profiles(profiles: &[BuildProfile], active: Option<&BuildProfile>, report: &Report) {
+    if profiles.is_empty() {
+        return;
+    }
+    report.blank_line();
+    report.header("Build profiles:", HeaderLevel::H2);
+    let name_width = profiles
+        .iter()
+        .map(|p| p.name.chars().count())
+        .max()
+        .unwrap_or(0);
+    let platforms = profiles
+        .iter()
+        .map(|p| p.build_target.short_name())
+        .collect_vec();
+    let platform_width = platforms.iter().map(String::len).max().unwrap_or(0);
+    for (profile, platform) in profiles.iter().zip(&platforms) {
+        let is_active = active.is_some_and(|a| a.path == profile.path);
+        let notes = [
+            is_active.then_some("active"),
+            profile.development.then_some("development build"),
+        ]
+        .into_iter()
+        .flatten()
+        .join(", ");
+        let notes = if notes.is_empty() {
+            String::new()
+        } else {
+            format!("  ({notes})")
+        };
+        report.list_item(
+            format_args!(
+                "{name:name_width$}  {platform:platform_width$}  {path}{notes}",
+                name = profile.name,
+                path = profile.path,
+                notes = notes.tone(Tone::Muted),
+            )
+            .bold_if(is_active),
+        );
+    }
 }
 
 /// Prints the project's Unity version, and the latest release of its minor version if that is

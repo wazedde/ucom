@@ -59,6 +59,12 @@ impl Platform {
         }
     }
 
+    /// The platform's name on ucom's command line (`macos`).
+    pub fn cli_name(self) -> String {
+        self.to_possible_value()
+            .map_or_else(|| self.to_string(), |v| v.get_name().to_string())
+    }
+
     /// The `UnityEditor.BuildTarget` ucom's build script builds for, or `None` if ucom cannot
     /// build for this platform.
     pub const fn build_script_target(self) -> Option<BuildScriptTarget> {

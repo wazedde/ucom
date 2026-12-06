@@ -40,7 +40,7 @@ ucom open                                          # Open current project
 ucom open -t ios                                   # Open with iOS target
 ucom open --upgrade                                # Open and upgrade to latest matching major.minor
 ucom open --upgrade=6000.2                         # Open and upgrade to specific version
-ucom info                                          # Show project info
+ucom info                                          # Show project info, build target and build profiles
 ucom updates                                       # Check for Unity updates
 ```
 
