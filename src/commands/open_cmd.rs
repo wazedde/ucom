@@ -1,20 +1,26 @@
 use crate::cli_open::OpenArguments;
+use crate::commands::build_profiles::{
+    checked_profile_to_deactivate, deactivate_with_injected_script, print_deactivation,
+    profile_suffix, requested_profile,
+};
+use crate::commands::project_setup::ProjectSetup;
 use crate::commands::release_issue::report_version_issues;
 use crate::commands::unity_command_builder::{UnityCommandBuilder, execute_unity_command};
+use crate::unity::VersionPattern;
 use crate::unity::installations::Installations;
-use crate::unity::{ProjectPath, VersionPattern};
 use crate::utils::path_ext::PlatformConsistentPathExt;
 use crate::utils::spawn_cmd::build_command_line;
 
 /// Opens the given Unity project in the Unity Editor.
 pub fn open_project(arguments: OpenArguments) -> anyhow::Result<()> {
     let verbosity = arguments.output.verbosity();
-    let project = ProjectPath::from_dir(&arguments.project.dir)?;
-    let project_unity_version = project.unity_version()?;
+    let setup = ProjectSetup::new(&arguments.project.dir)?;
+    let project = &setup.project;
+    let project_unity_version = setup.unity_version;
 
-    let open_unity_version = match arguments.upgrade_version {
+    let open_unity_version = match &arguments.upgrade_version {
         // If a specific version is given, use that.
-        Some(Some(pattern)) => Installations::latest_installed_version(Some(&pattern)),
+        Some(Some(pattern)) => Installations::latest_installed_version(Some(pattern)),
         // Otherwise, use the latest version in the project's `major.minor` series.
         Some(None) => Installations::latest_installed_version(Some(&VersionPattern::series_of(
             project_unity_version,
@@ -27,28 +33,55 @@ pub fn open_project(arguments: OpenArguments) -> anyhow::Result<()> {
 
     project.ensure_assets_directory_exists()?;
 
+    let profile = arguments
+        .profile
+        .as_deref()
+        .map(|value| requested_profile(project, open_unity_version, value))
+        .transpose()?;
+
+    // Without --target the project opens as it is, with the profile that is active, if any.
+    // (--profile and --target conflict.)
+    let deactivation = if arguments.target.is_some() {
+        checked_profile_to_deactivate(&setup, None, arguments.force, arguments.dry_run)?
+    } else {
+        None
+    };
+    // Deactivated with the project's own Unity version, before an upgrade; if that is no longer
+    // installed, with the version that opens the project, which then upgrades it already.
+    let deactivate_exe = setup
+        .editor_executable()
+        .unwrap_or_else(|_| editor_exe.clone());
+
     // Build the command to execute.
     let mut builder = UnityCommandBuilder::new(editor_exe)
         .with_project_path(project.to_path_buf())
         .quit(arguments.quit)
         .add_args(arguments.args.unwrap_or_default());
 
-    if let Some(target) = arguments.target {
+    if let Some(profile) = &profile {
+        builder = builder.with_build_profile(&profile.path);
+    } else if let Some(target) = arguments.target {
         builder = builder.with_build_target(target);
     }
 
     let cmd = builder.build();
 
     if arguments.dry_run {
+        print_deactivation(deactivation.as_ref(), project, &deactivate_exe);
         println!("{}", build_command_line(&cmd));
         return Ok(());
     }
 
+    if let Some(active) = deactivation {
+        deactivate_with_injected_script(project, &deactivate_exe, &active, verbosity)?;
+    }
+
     if !verbosity.is_quiet() {
         println!(
-            "Open Unity {v} project in: {p}",
+            "Open Unity {v} project in: {p}{profile}",
             v = open_unity_version,
-            p = project.normalized_display()
+            p = project.normalized_display(),
+            profile = profile_suffix(profile.as_ref())
         );
         report_version_issues(open_unity_version);
     }

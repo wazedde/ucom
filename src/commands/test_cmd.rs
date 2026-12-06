@@ -10,13 +10,11 @@ use anyhow::{Context, bail};
 use chrono::Local;
 use uuid::Uuid;
 
-use crate::cli_build::InjectAction;
 use crate::cli_platform::TestTarget;
 use crate::cli_test::{ShowResults, TestArguments, TestMode};
-use crate::commands::build_cmd::inject_build_script;
 use crate::commands::build_profiles::{
-    deactivate, ensure_deactivation_possible, print_deactivation, profile_suffix,
-    profile_to_deactivate, requested_profile,
+    checked_profile_to_deactivate, deactivate_with_injected_script, print_deactivation,
+    profile_suffix, requested_profile,
 };
 use crate::commands::output::INDENT;
 use crate::commands::project_setup::ProjectSetup;
@@ -30,7 +28,7 @@ use crate::utils::spawn_cmd::{
     OnCancel, build_command_line, wait_with_log, wait_with_log_output, wait_with_stdout,
 };
 use crate::utils::status_line::print_status;
-use crate::utils::{ReportedFailure, fail_unless_dry_run, remove_old_log_file};
+use crate::utils::{ReportedFailure, remove_old_log_file};
 
 mod progress;
 
@@ -58,18 +56,17 @@ pub fn run_tests(arguments: &TestArguments) -> anyhow::Result<()> {
     let profile = arguments
         .profile
         .as_deref()
-        .map(|value| requested_profile(&setup, value))
+        .map(|value| requested_profile(&setup.project, setup.unity_version, value))
         .transpose()?;
     if let Some(profile) = &profile {
         ensure_profile_fits(arguments.platform, profile)?;
     }
-    let deactivation = fail_unless_dry_run(
+    let deactivation = checked_profile_to_deactivate(
+        &setup,
+        profile.as_ref(),
+        arguments.force,
         arguments.dry_run,
-        profile_to_deactivate(&setup, profile.as_ref(), arguments.force),
     )?;
-    if deactivation.is_some() {
-        fail_unless_dry_run(arguments.dry_run, ensure_deactivation_possible(&setup))?;
-    }
 
     let output_path = setup.project.join(test_results);
     let log_file = arguments.log_file(&setup.project);
@@ -83,9 +80,7 @@ pub fn run_tests(arguments: &TestArguments) -> anyhow::Result<()> {
     }
 
     if let Some(active) = deactivation {
-        // Only for the run that deactivates the profile; removed before the tests run.
-        let _script = inject_build_script(&setup.project, InjectAction::Auto, verbosity)?;
-        deactivate(&setup.project, &editor_exe, &active, verbosity)?;
+        deactivate_with_injected_script(&setup.project, &editor_exe, &active, verbosity)?;
     }
     let description = run_description(arguments, &setup.project, profile.as_ref());
 

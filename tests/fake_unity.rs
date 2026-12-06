@@ -91,6 +91,10 @@ const TESTS: &[(&str, fn())] = &[
         "tests_with_a_profile_or_a_leftover_profile",
         tests_with_a_profile_or_a_leftover_profile,
     ),
+    (
+        "open_with_a_profile_or_a_leftover_profile",
+        open_with_a_profile_or_a_leftover_profile,
+    ),
     #[cfg(unix)]
     (
         "cancelled_batch_build_removes_the_injected_script",
@@ -320,9 +324,7 @@ fn a_leftover_profile_is_refused_or_deactivated_with_force() {
     let env = TestEnv::new("leftover-profile");
     env.install_fake_editor();
     env.add_build_profile();
-    let settings = env.project().join("Library/EditorUserBuildSettings.asset");
-    fs::create_dir_all(settings.parent().unwrap()).unwrap();
-    fs::write(&settings, SETTINGS_WITH_PROFILE).unwrap();
+    let settings = env.leave_profile_active();
     let build = |extra: &[&str]| {
         let project = env.project_arg();
         let mut args = vec!["build", "macos", "-p", &project];
@@ -386,9 +388,7 @@ fn tests_with_a_profile_or_a_leftover_profile() {
     assert_contains(&log, &format!("-activeBuildProfile {PROFILE_PATH}"));
     assert!(!log.contains("-buildTarget"), "{log}");
 
-    let settings = env.project().join("Library/EditorUserBuildSettings.asset");
-    fs::create_dir_all(settings.parent().unwrap()).unwrap();
-    fs::write(&settings, SETTINGS_WITH_PROFILE).unwrap();
+    let settings = env.leave_profile_active();
     let output = test(&[]);
     assert_eq!(output.status.code(), Some(1), "{}", describe(&output));
     assert_contains(&stderr(&output), "'macOS Development'");
@@ -415,6 +415,60 @@ fn tests_with_a_profile_or_a_leftover_profile() {
         describe(&output)
     );
     assert_eq!(fs::read(&settings).unwrap(), SETTINGS_WITH_PROFILE);
+}
+
+fn open_with_a_profile_or_a_leftover_profile() {
+    let env = TestEnv::new("open-profile");
+    env.install_fake_editor();
+    env.add_build_profile();
+    let project = env.project_arg();
+    let open = |extra: &[&str]| {
+        let mut args = vec!["open", "-p", &project, "--wait"];
+        args.extend(extra);
+        env.ucom(&args).env(FAKE_MODE, "open").output().unwrap()
+    };
+    let opened_with = || fs::read_to_string(env.root.join("open-args.txt")).unwrap();
+
+    let output = open(&["--profile", "macos development"]);
+    assert_success(&output);
+    assert_contains(&stdout(&output), "build profile 'macOS Development'");
+    assert_contains(
+        &opened_with(),
+        &format!("-activeBuildProfile {PROFILE_PATH}"),
+    );
+
+    // A leftover profile: opening as it is is fine, a build target is refused without --force.
+    let settings = env.leave_profile_active();
+    assert_success(&open(&[]));
+
+    let output = open(&["-t", "macos"]);
+    assert_eq!(output.status.code(), Some(1), "{}", describe(&output));
+    assert_contains(&stderr(&output), "'macOS Development'");
+
+    // A dry run only warns, or with --force shows both Unity runs.
+    let output = open(&["-t", "macos", "-n"]);
+    assert_success(&output);
+    assert_contains(&stderr(&output), "'macOS Development'");
+    assert!(!stdout(&output).contains("DeactivateBuildProfile"));
+    let output = open(&["-t", "macos", "--force", "-n"]);
+    assert_success(&output);
+    assert_contains(&stdout(&output), "UnityBuilder.DeactivateBuildProfile");
+    assert_contains(&stdout(&output), "-buildTarget OSXUniversal");
+    assert_eq!(fs::read(&settings).unwrap(), SETTINGS_WITH_PROFILE);
+
+    // --force only applies with a build target.
+    let output = open(&["--force"]);
+    assert_eq!(output.status.code(), Some(2), "{}", describe(&output));
+
+    let output = open(&["-t", "macos", "--force"]);
+    assert_success(&output);
+    assert_contains(&stdout(&output), "Deactivating");
+    assert_eq!(fs::read(&settings).unwrap(), SETTINGS_WITHOUT_PROFILE);
+    assert_contains(&opened_with(), "-buildTarget OSXUniversal");
+    assert!(
+        env.injected_scripts().is_empty(),
+        "injected script left behind"
+    );
 }
 
 fn editor_build_succeeds_and_moves_the_log() {
@@ -729,6 +783,15 @@ impl TestEnv {
         .unwrap();
     }
 
+    /// Writes `Library/EditorUserBuildSettings.asset` with the profile of [`add_build_profile`]
+    /// active, and returns its path.
+    fn leave_profile_active(&self) -> PathBuf {
+        let settings = self.project().join("Library/EditorUserBuildSettings.asset");
+        fs::create_dir_all(settings.parent().unwrap()).unwrap();
+        fs::write(&settings, SETTINGS_WITH_PROFILE).unwrap();
+        settings
+    }
+
     /// Installs the builder script, which editor builds require.
     fn add_builder(&self) {
         let output = self
@@ -993,6 +1056,8 @@ mod fake {
     /// - `editor`: an open editor that answers build commands with a successful result. Writes
     ///   an error to its `-logFile` log when it starts, and build lines when it builds.
     /// - `editor-silent`: an open editor that never answers.
+    /// - `open`: an editor opened with `ucom open`: writes its arguments to `open-args.txt` in the
+    ///   test folder, and exits.
     /// - `tests`: a test run with one failed, one skipped and one passed test. Writes the test
     ///   progress messages to the log and the results to `-testResults`, and exits with 2.
     /// - `tests-silent`: like `tests`, without progress messages, as an old test framework.
@@ -1072,6 +1137,12 @@ mod fake {
                 if mode != "batch" {
                     thread::sleep(Duration::from_secs(60));
                 }
+                ExitCode::SUCCESS
+            }
+            "open" => {
+                // An editor that is opened and closed again; the test reads its arguments.
+                let dir = env::var("UCOM_FAKE_DIR").expect("no UCOM_FAKE_DIR");
+                fs::write(Path::new(&dir).join("open-args.txt"), args.join(" ")).unwrap();
                 ExitCode::SUCCESS
             }
             "tests" | "tests-silent" => {

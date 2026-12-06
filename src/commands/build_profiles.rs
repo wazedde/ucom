@@ -8,33 +8,37 @@ use std::process::Command;
 use anyhow::bail;
 
 use crate::cli::Verbosity;
+use crate::cli_build::InjectAction;
+use crate::commands::build_cmd::inject_build_script;
 use crate::commands::build_cmd::{BuildIn, LogView, unity_failure};
 use crate::commands::builder_script::ensure_builder_usable;
 use crate::commands::project_setup::ProjectSetup;
 use crate::commands::unity_command_builder::{UnityCommandBuilder, print_command_if_verbose};
 use crate::style_definitions::Tone;
-use crate::unity::ProjectPath;
 use crate::unity::active_build_settings::ActiveBuildSettings;
 use crate::unity::build_profile::{BuildProfile, find_build_profiles, resolve_build_profile};
 use crate::unity::find_unity_editor_process;
+use crate::unity::{ProjectPath, Version};
 use crate::utils::path_ext::PlatformConsistentPathExt;
-use crate::utils::remove_old_log_file;
 use crate::utils::spawn_cmd::{CommandError, build_command_line, wait_with_log};
 use crate::utils::status_line::print_status;
 use crate::utils::warn_non_fatal;
+use crate::utils::{fail_unless_dry_run, remove_old_log_file};
 
 /// The method of the builder script (`UnityBuilder.cs`) that deactivates the active build profile.
 const DEACTIVATE_FUNCTION: &str = "Ucom.UnityBuilder.DeactivateBuildProfile";
 
-/// The build profile that `value` (`--profile`) names.
-pub(super) fn requested_profile(setup: &ProjectSetup, value: &str) -> anyhow::Result<BuildProfile> {
-    let Some(profiles) = setup.project.build_profiles(setup.unity_version) else {
-        bail!(
-            "Build profiles need Unity 6 or newer; the project uses Unity {}",
-            setup.unity_version
-        );
+/// The build profile that `value` (`--profile`) names, for a project that runs in Unity
+/// `version`.
+pub(super) fn requested_profile(
+    project: &ProjectPath,
+    version: Version,
+    value: &str,
+) -> anyhow::Result<BuildProfile> {
+    let Some(profiles) = project.build_profiles(version) else {
+        bail!("Build profiles need Unity 6 or newer, not Unity {version}");
     };
-    resolve_build_profile(&profiles, &setup.project, value).cloned()
+    resolve_build_profile(&profiles, project, value).cloned()
 }
 
 /// A build profile that is active in the project.
@@ -93,10 +97,28 @@ pub(super) fn profile_to_deactivate(
     }
 }
 
+/// The leftover profile rule ([`profile_to_deactivate`]) for a command that deactivates with
+/// [`deactivate_with_injected_script`], including the checks that this is possible
+/// ([`ensure_deactivation_possible`]). In a dry run, which still shows what would be run, errors
+/// are only warnings.
+pub(super) fn checked_profile_to_deactivate(
+    setup: &ProjectSetup,
+    requested: Option<&BuildProfile>,
+    force: bool,
+    dry_run: bool,
+) -> anyhow::Result<Option<ActiveProfile>> {
+    let deactivation =
+        fail_unless_dry_run(dry_run, profile_to_deactivate(setup, requested, force))?;
+    if deactivation.is_some() {
+        fail_unless_dry_run(dry_run, ensure_deactivation_possible(setup))?;
+    }
+    Ok(deactivation)
+}
+
 /// Returns an error if ucom cannot deactivate a build profile in a Unity run of its own: the
 /// project is open in the Unity editor, or the builder script that does it cannot be used. (A
 /// build checks the builder script itself, and builds in an open editor instead.)
-pub(super) fn ensure_deactivation_possible(setup: &ProjectSetup) -> anyhow::Result<()> {
+fn ensure_deactivation_possible(setup: &ProjectSetup) -> anyhow::Result<()> {
     if find_unity_editor_process(&setup.project).is_some() {
         bail!(
             "The project is open in the Unity editor, so ucom cannot deactivate the build profile \
@@ -128,6 +150,18 @@ pub(super) fn profile_suffix(profile: Option<&BuildProfile>) -> String {
     profile
         .map(|p| format!(", build profile '{}'", p.name))
         .unwrap_or_default()
+}
+
+/// Deactivates `active` ([`deactivate`]), with the builder script added to the project for that
+/// run only if it does not have it.
+pub(super) fn deactivate_with_injected_script(
+    project: &ProjectPath,
+    editor_exe: &Path,
+    active: &ActiveProfile,
+    verbosity: Verbosity,
+) -> anyhow::Result<()> {
+    let _script = inject_build_script(project, InjectAction::Auto, verbosity)?;
+    deactivate(project, editor_exe, active, verbosity)
 }
 
 /// The log of the Unity run that deactivates a build profile.

@@ -16,8 +16,26 @@ pub struct OpenArguments {
     pub upgrade_version: Option<Option<VersionPattern>>, // Outer Option: present?, Inner Option: value provided?
 
     /// Set the active build target.
+    ///
+    /// A build profile that is still active in the project would decide the platform and
+    /// scripting defines instead; ucom refuses to open the project then, unless --force.
     #[arg(short = 't', long, value_name = "NAME", ignore_case = true)]
     pub target: Option<Platform>,
+
+    /// Open the project with a build profile (Unity 6 and newer) active: its platform and
+    /// scripting defines. Instead of --target.
+    ///
+    /// A profile name or asset file name without '.asset' (case ignored), or the asset's path.
+    /// The profile stays active, as when it is chosen in the editor's Build Profiles window.
+    #[arg(long, value_name = "NAME|PATH", conflicts_with = "target")]
+    pub profile: Option<String>,
+
+    /// With --target, deactivate a build profile left active in the project first.
+    ///
+    /// ucom runs Unity once to deactivate it, with the builder script ('UnityBuilder.cs') added
+    /// for that run if the project does not have it, then opens the project.
+    #[arg(short = 'f', long, requires = "target")]
+    pub force: bool,
 
     /// Wait for the Unity editor process to exit before the command returns.
     #[arg(short = 'w', long)]

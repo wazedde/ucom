@@ -49,7 +49,7 @@ pub fn build_project(arguments: &BuildArguments) -> anyhow::Result<()> {
     let profile = arguments
         .profile
         .as_deref()
-        .map(|value| requested_profile(&setup, value))
+        .map(|value| requested_profile(&setup.project, setup.unity_version, value))
         .transpose()?;
     let plan = BuildPlan::new(arguments, &setup.project, profile)?;
     let verbosity = plan.verbosity;
