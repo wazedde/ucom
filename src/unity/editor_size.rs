@@ -20,6 +20,9 @@ const TIMEOUT: Duration = Duration::from_secs(5);
 pub struct EditorSize {
     download: u64,
     installed: u64,
+    /// Which editor to choose if Unity Hub asks: the one for this computer's processor, if there
+    /// is also another that runs on it.
+    pub architecture_to_choose: Option<&'static str>,
 }
 
 impl EditorSize {
@@ -61,8 +64,16 @@ impl EditorSize {
         };
         // Unity versions without an Arm editor run as an Intel editor on Arm.
         let arm = (arch == "aarch64").then(|| download_for("ARM64")).flatten();
-        let download = arm.or_else(|| download_for("X86_64"))?;
+        let intel = download_for("X86_64");
+        let download = arm.or(intel)?;
+        let has_choice = arm.is_some() && intel.is_some();
+        let arm_name = if os == "macos" {
+            "Apple silicon"
+        } else {
+            "Arm"
+        };
         Some(Self {
+            architecture_to_choose: has_choice.then_some(arm_name),
             download: download.download_size.bytes()?,
             installed: download.installed_size.bytes()?,
         })
@@ -117,7 +128,7 @@ impl Size {
 mod tests {
     use super::*;
 
-    fn find(os: &str, arch: &str, version: &str) -> Option<String> {
+    fn find_size(os: &str, arch: &str, version: &str) -> Option<EditorSize> {
         let download = |platform: &str, architecture: &str, download: u64, unit: &str| {
             serde_json::json!({
                 "platform": platform,
@@ -142,7 +153,10 @@ mod tests {
             os,
             arch,
         )
-        .map(|size| size.to_string())
+    }
+
+    fn find(os: &str, arch: &str, version: &str) -> Option<String> {
+        find_size(os, arch, version).map(|size| size.to_string())
     }
 
     #[test]
@@ -154,6 +168,15 @@ mod tests {
         assert_eq!(find("windows", "x86_64"), size("3.8 GB"));
         // No Arm editor.
         assert_eq!(find("windows", "aarch64"), size("3.8 GB"));
+    }
+
+    #[test]
+    fn an_architecture_is_named_if_there_is_a_choice() {
+        let choose =
+            |os, arch| find_size(os, arch, "6000.6.12f1").and_then(|s| s.architecture_to_choose);
+        assert_eq!(choose("macos", "aarch64"), Some("Apple silicon"));
+        assert_eq!(choose("macos", "x86_64"), None);
+        assert_eq!(choose("windows", "aarch64"), None);
     }
 
     #[test]

@@ -18,7 +18,7 @@ pub enum EditorCommand {
     #[command(visible_alias = "ls")]
     List(ListArguments),
 
-    /// Install a Unity version.
+    /// Install a Unity version, or add modules to one.
     ///
     /// Opens Unity Hub to install it, after showing its size and asking for confirmation (skip
     /// with -y).

@@ -81,6 +81,8 @@ ucom install 2022.3                                # Install latest 2022.3 relea
 ucom install                                       # Install the project's Unity version
 ucom install --latest                              # Install the newest release in the project's major.minor
 ucom install 2022.3 -y                             # Install without asking (needed in scripts)
+ucom install 2022.3 --module android --module ios  # Add modules to the newest installed 2022.3
+ucom install 2022.3 --module                       # List its modules
 ```
 
 ### Version Patterns

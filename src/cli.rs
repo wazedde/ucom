@@ -151,7 +151,7 @@ pub enum Command {
     #[command(visible_alias = "ls")]
     List(ListArguments),
 
-    /// Install a Unity version. Shortcut for 'ucom editor install'.
+    /// Install a Unity version, or add modules to one. Shortcut for 'ucom editor install'.
     ///
     /// Opens Unity Hub to install it, after showing its size and asking for confirmation (skip
     /// with -y).

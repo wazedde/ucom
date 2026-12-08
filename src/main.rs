@@ -185,8 +185,13 @@ fn run(cli: Cli) -> anyhow::Result<()> {
         Command::Install(arguments)
         | Command::Editor(EditorArguments {
             command: EditorCommand::Install(arguments),
-        }) => install(&arguments, UpdatePolicy::Incremental)
-            .context("Cannot install the Unity version"),
+        }) => install(&arguments, UpdatePolicy::Incremental).with_context(|| {
+            if arguments.modules.is_none() {
+                "Cannot install the Unity version"
+            } else {
+                "Cannot add or list modules"
+            }
+        }),
 
         Command::Editor(EditorArguments {
             command: EditorCommand::Templates(arguments),

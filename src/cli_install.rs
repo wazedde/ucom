@@ -18,6 +18,20 @@ pub struct InstallArguments {
     #[arg(long)]
     pub latest: bool,
 
+    /// Add a module to an installed Unity version instead (e.g., 'android', 'webgl', 'linux-mono').
+    /// Repeat it for more modules. VERSION then selects the latest installed version that matches.
+    /// Without a value, lists the platform modules.
+    ///
+    /// Opens Unity Hub with the modules selected. The names are Unity Hub's, also of modules that
+    /// are not for a platform (e.g., 'documentation', 'language-ja').
+    #[arg(
+        long = "module",
+        value_name = "NAME",
+        num_args = 0..=1,
+        conflicts_with_all = ["latest", "yes"]
+    )]
+    pub modules: Option<Vec<String>>,
+
     #[command(flatten)]
     pub project: ProjectArg,
 

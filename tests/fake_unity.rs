@@ -135,6 +135,11 @@ const TESTS: &[(&str, fn())] = &[
     ),
     #[cfg(unix)]
     (
+        "modules_are_added_to_an_installed_editor",
+        unix::modules_are_added_to_an_installed_editor,
+    ),
+    #[cfg(unix)]
+    (
         "the_first_editor_can_be_installed",
         unix::the_first_editor_can_be_installed,
     ),
@@ -1051,6 +1056,91 @@ mod unix {
         assert_eq!(archives(), 0, "partial download left behind");
         assert!(!Path::new(&game).exists());
         assert!(env.unity_runs().is_empty());
+    }
+
+    /// Unix only, since it needs its own release cache. Only dry runs, so that Unity Hub is not
+    /// opened.
+    pub fn modules_are_added_to_an_installed_editor() {
+        let env = TestEnv::new("add-modules");
+        env.install_fake_editor();
+        env.seed_release_cache(&format!(
+            r#"{{"version":"{UNITY_VERSION}","releaseDate":"2024-01-01T00:00:00Z","stream":"LTS",
+            "releaseNotes":{{"type":"MD","url":""}},"shortRevision":"abc","skuFamily":"CLASSIC",
+            "unityHubDeepLink":"unityhub://{UNITY_VERSION}/abc"}}"#
+        ));
+        let add = |args: &[&str]| {
+            let project = env.project_arg();
+            let mut all = vec!["install", "-n"];
+            all.extend(args);
+            if args[0] == "--module" {
+                all.extend(["-p", &project]);
+            }
+            env.ucom(&all).output().unwrap()
+        };
+
+        let output = add(&["--module", "android"]);
+        assert_eq!(output.status.code(), Some(1), "{}", describe(&output));
+        assert_contains(&stderr(&output), "Unity Hub did not install");
+
+        fs::write(
+            env.root
+                .join("Editors")
+                .join(UNITY_VERSION)
+                .join("modules.json"),
+            r#"[{"id":"android","name":"Android Build Support","selected":false,"category":"Platforms"},
+                {"id":"ios","name":"iOS Build Support","selected":false,"category":"Platforms"},
+                {"id":"language-ja","name":"Japanese","selected":false,"category":"Language packs"},
+                {"id":"webgl","name":"Web Build Support","selected":true,"category":"Platforms"}]"#,
+        )
+        .unwrap();
+
+        // The project's version, and one that matches a pattern.
+        let link = format!("unityhub://{UNITY_VERSION}/abc/module=android&module=ios");
+        for version in [&[][..], &["6000.0"]] {
+            let modules = [
+                "--module", "android", "--module", "ios", "--module", "webgl",
+            ];
+            let args = [version, &modules].concat();
+            let output = add(&args);
+            assert_success(&output);
+            assert_contains(&stdout(&output), &link);
+            assert_contains(&stdout(&output), "already has Web\n");
+        }
+
+        let output = add(&["6000.0", "--module"]);
+        assert_success(&output);
+        assert_contains(&stdout(&output), "Installed\n  - webgl ");
+        assert_contains(&stdout(&output), "Available\n  - android ");
+        assert!(!stdout(&output).contains("language-ja"));
+        assert_contains(
+            &stdout(&output),
+            &format!("ucom install {UNITY_VERSION} --module <NAME>"),
+        );
+
+        let output = add(&["--module", "webgl"]);
+        assert_success(&output);
+        assert!(
+            !stdout(&output).contains("unityhub"),
+            "{}",
+            describe(&output)
+        );
+        let output = add(&["--module", "6000.0"]);
+        assert_contains(&stderr(&output), "'6000.0' is not a module");
+        let output = add(&["--module", "web"]);
+        assert_contains(&stderr(&output), "'web'. Available: android, ios");
+        let output = add(&["6000.9", "--module", "ios"]);
+        assert_eq!(output.status.code(), Some(1), "{}", describe(&output));
+        assert_contains(&stderr(&output), "ucom install 6000.9");
+
+        // A build for a platform without its module says how to add it.
+        let output = env
+            .ucom(&["build", "android", "-p", &env.project_arg()])
+            .output()
+            .unwrap();
+        assert_contains(
+            &stderr(&output),
+            &format!("ucom install {UNITY_VERSION} --module android"),
+        );
     }
 
     /// Unix only, since it needs its own release cache.

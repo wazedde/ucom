@@ -108,12 +108,87 @@ pub fn ensure_platform_installed(
     let profile = profile
         .map(|p| format!(" (build profile '{}')", p.name))
         .unwrap_or_default();
+    let solution = match module_to_add(&editor_dir, platform) {
+        Some(id) => format!("Add it with: ucom install {version} --module {id}"),
+        None => "Add it in Unity Hub.".to_owned(),
+    };
     bail!(
         "Unity {version} cannot {action} {}{profile}: the {} Build Support module is not \
-         installed. Add it in Unity Hub.",
+         installed. {solution}",
         hub_name(platform),
         module_name(platform)
     )
+}
+
+/// The id of the module that Unity Hub can add to the editor in `editor_dir` so that it can build
+/// for `platform`: for a desktop platform the one with the Mono backend.
+fn module_to_add(editor_dir: &Path, platform: Platform) -> Option<String> {
+    let known = known_platform(platform);
+    let id = if known.desktop() {
+        format!("{}-mono", known.module)
+    } else {
+        known.module.to_owned()
+    };
+    read_hub_modules(editor_dir)?
+        .iter()
+        .any(|m| m.id == id && !m.selected)
+        .then_some(id)
+}
+
+/// A module that Unity Hub can add to an editor.
+#[derive(Debug, PartialEq, Eq)]
+pub struct AvailableModule {
+    pub id: String,
+    /// The name as Unity Hub shows it, such as `Android Build Support`.
+    pub name: String,
+    pub installed: bool,
+    /// Whether to list it: a platform, or a missing part of an installed one, such as the Android
+    /// SDK. Not for example a language pack.
+    pub listed: bool,
+    /// The sizes in bytes, with the modules that are part of it: for an installed module, those
+    /// that are installed too.
+    pub download_size: u64,
+    pub installed_size: u64,
+}
+
+impl AvailableModule {
+    /// The name without `Build Support`, such as `Mac (IL2CPP)`.
+    pub fn short_name(&self) -> String {
+        self.name.replace(" Build Support", "")
+    }
+}
+
+/// The modules of the editor in `editor_dir`. `None` if Unity Hub did not install the editor, and
+/// cannot add modules to it.
+pub fn hub_modules(editor_dir: &Path) -> Option<Vec<AvailableModule>> {
+    let modules = read_hub_modules(editor_dir)?;
+    let available = modules
+        .iter()
+        .map(|module| {
+            let total = |size: fn(&HubModule) -> Option<u64>| {
+                modules
+                    .iter()
+                    .filter(|m| m.is_in(module, &modules) && (m.selected || !module.selected))
+                    .filter_map(size)
+                    .sum()
+            };
+            let is_missing_part = || {
+                module.visible
+                    && !module.selected
+                    && module.parent(&modules).is_some_and(|p| p.selected)
+            };
+            AvailableModule {
+                id: module.id.clone(),
+                name: module.name.clone(),
+                installed: module.selected,
+                listed: module.category == "Platforms"
+                    && (module.is_top_level() || is_missing_part()),
+                download_size: total(|m| m.download_size.as_ref()?.as_u64()),
+                installed_size: total(|m| m.installed_size.as_ref()?.as_u64()),
+            }
+        })
+        .collect();
+    Some(available)
 }
 
 /// The platform's name in the name of the module `platform` builds with (`Mac` in `Mac Build
@@ -242,6 +317,7 @@ fn backend_in(name: &str) -> Option<Backend> {
 
 /// A module in Unity Hub's `modules.json`, as far as ucom reads it.
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct HubModule {
     id: String,
     #[serde(default)]
@@ -254,6 +330,39 @@ struct HubModule {
     /// The module this one is part of, such as Android for the Android SDK.
     #[serde(default)]
     parent: Option<String>,
+    /// Whether Unity Hub shows it.
+    #[serde(default = "default_visible")]
+    visible: bool,
+    /// The sizes in bytes. Any JSON value, so that an unexpected one does not fail the rest.
+    #[serde(default)]
+    download_size: Option<serde_json::Value>,
+    #[serde(default)]
+    installed_size: Option<serde_json::Value>,
+}
+
+const fn default_visible() -> bool {
+    true
+}
+
+impl HubModule {
+    /// Whether it is not part of another module.
+    fn is_top_level(&self) -> bool {
+        self.parent.as_deref().is_none_or(str::is_empty)
+    }
+
+    /// The one of `modules` that it is part of.
+    fn parent<'a>(&self, modules: &'a [Self]) -> Option<&'a Self> {
+        modules.iter().find(|m| self.parent.as_ref() == Some(&m.id))
+    }
+
+    /// Whether it is `module` or part of it, also by way of another of the `modules`, as the Android
+    /// NDK is of Android by way of the SDK tools.
+    fn is_in(&self, module: &Self, modules: &[Self]) -> bool {
+        // At most as many steps as there are modules, in case they go round in circles.
+        std::iter::successors(Some(self), |m| m.parent(modules))
+            .take(modules.len())
+            .any(|m| m.id == module.id)
+    }
 }
 
 fn read_hub_modules(editor_dir: &Path) -> Option<Vec<HubModule>> {
@@ -266,7 +375,7 @@ fn read_hub_modules(editor_dir: &Path) -> Option<Vec<HubModule>> {
 fn hub_platforms(modules: &[HubModule]) -> Vec<ModulePlatform> {
     modules
         .iter()
-        .filter(|m| m.selected && m.parent.as_deref().is_none_or(str::is_empty))
+        .filter(|m| m.selected && m.is_top_level())
         .filter(|m| !m.id.ends_with("-server"))
         .filter_map(|m| match platform_of_module(&m.id) {
             Some(platform) => Some((platform.name.to_owned(), backend_in(&m.id))),
@@ -500,6 +609,62 @@ mod tests {
             // A dedicated server player does not build players.
             assert!(!modules.can_build(Platform::Win64));
         }
+    }
+
+    #[test]
+    fn a_missing_module_can_be_added_if_hub_has_it() {
+        let dir = TempDir::new("module-to-add");
+        assert_eq!(hub_modules(dir.path()), None);
+        assert_eq!(module_to_add(dir.path(), Platform::WebGl), None);
+
+        fs::write(
+            dir.path().join("modules.json"),
+            r#"[{"id":"webgl","selected":false,"parent":""},
+                {"id":"android","selected":true},
+                {"id":"windows-mono","selected":false}]"#,
+        )
+        .unwrap();
+        let add = |platform| module_to_add(dir.path(), platform);
+        assert_eq!(add(Platform::WebGl).as_deref(), Some("webgl"));
+        assert_eq!(add(Platform::Win64).as_deref(), Some("windows-mono"));
+        assert_eq!(add(Platform::Android), None);
+        assert_eq!(add(Platform::Ios), None);
+    }
+
+    #[test]
+    fn modules_are_listed_with_the_size_of_their_parts() {
+        let read = |android: bool, sdk: bool| {
+            let dir = TempDir::new("module-parts");
+            let json = format!(
+                r#"[{{"id":"android","name":"Android Build Support","selected":{android},
+                     "category":"Platforms","downloadSize":100,"installedSize":1000}},
+                    {{"id":"sdk","selected":{sdk},"category":"Platforms","parent":"android",
+                     "downloadSize":20,"installedSize":200}},
+                    {{"id":"ndk","selected":{sdk},"category":"Platforms","parent":"sdk",
+                     "visible":false,"downloadSize":3,"installedSize":null}},
+                    {{"id":"language-ja","selected":false,"category":"Language packs"}}]"#
+            );
+            fs::write(dir.path().join("modules.json"), json).unwrap();
+            hub_modules(dir.path()).unwrap()
+        };
+        let listed = |modules: &[AvailableModule]| {
+            let listed = modules.iter().filter(|m| m.listed);
+            listed
+                .map(|m| (m.id.clone(), m.download_size))
+                .collect_vec()
+        };
+        let entry = |id: &str, size| (id.to_owned(), size);
+
+        let modules = read(false, false);
+        assert_eq!(listed(&modules), [entry("android", 123)]);
+        assert_eq!(modules[0].installed_size, 1200);
+        assert_eq!(modules[0].short_name(), "Android");
+        assert_eq!(listed(&read(true, true)), [entry("android", 123)]);
+        // A missing part does not count, and can be added.
+        assert_eq!(
+            listed(&read(true, false)),
+            [entry("android", 100), entry("sdk", 23)]
+        );
     }
 
     #[test]
