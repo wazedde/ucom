@@ -12,7 +12,8 @@ use sysinfo::{ProcessRefreshKind, ProcessStatus, ProcessesToUpdate, System, Upda
 /// or `None` if there is none.
 ///
 /// A process counts when it runs the Unity editor executable without `-batchmode`, and its
-/// command line has `-projectPath` followed by a path that refers to the project. Unity Hub,
+/// command line has `-projectPath`, or `-createProject` (as `ucom new` starts it), followed by a
+/// path that refers to the project. Unity Hub,
 /// batch-mode processes (for example a running `ucom build` or `ucom test`, or the editor's
 /// asset import workers) are ignored, since they cannot handle editor commands.
 pub fn find_unity_editor_process(project: &ProjectPath) -> Option<Pid> {
@@ -101,7 +102,7 @@ fn is_editor_executable(name: &OsStr) -> bool {
 /// Returns true if `cmd` is the command line of an interactive (non-batch) Unity editor
 /// that has the project at `project` (as returned by [`comparable_path`]) open.
 ///
-/// A relative `-projectPath` value is resolved against the process's working directory
+/// A relative project path is resolved against the process's working directory
 /// `cwd`; if that is unknown, the value cannot be resolved and does not match.
 fn is_interactive_editor_for(cmd: &[OsString], cwd: Option<&Path>, project: &Path) -> bool {
     // Batch-mode processes do not run the editor command watcher.
@@ -110,7 +111,9 @@ fn is_interactive_editor_for(cmd: &[OsString], cwd: Option<&Path>, project: &Pat
     }
 
     cmd.windows(2).any(|pair| {
-        pair[0].eq_ignore_ascii_case("-projectPath")
+        ["-projectPath", "-createProject"]
+            .iter()
+            .any(|flag| pair[0].eq_ignore_ascii_case(flag))
             && resolve_arg(&pair[1], cwd).is_some_and(|path| comparable_path(&path) == project)
     })
 }
@@ -182,6 +185,10 @@ mod tests {
         assert!(matches(&[editor, "-projectpath", game_str], None));
         let with_slash = format!("{game_str}{}", std::path::MAIN_SEPARATOR);
         assert!(matches(&[editor, "-projectPath", &with_slash], None));
+
+        // An editor that created the project, and still has it open.
+        assert!(matches(&[editor, "-createProject", game_str], None));
+        assert!(!matches(&[editor, "-createProject", game2_str], None));
 
         // A project whose path merely starts with the same text.
         assert!(!matches(&[editor, "-projectPath", game2_str], None));

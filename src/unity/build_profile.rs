@@ -100,11 +100,12 @@ fn read_build_profile(path: &Path, relative: &Path) -> anyhow::Result<Option<Bui
     let guid = std::fs::read_to_string(PathBuf::from(meta))
         .ok()
         .and_then(|meta| yaml_value(&meta, "guid"));
-    Ok(parse_build_profile(
-        &text,
-        relative.normalized_display().to_string(),
-        guid,
-    ))
+    Ok(parse_build_profile(&text, asset_path(relative), guid))
+}
+
+/// `relative` as Unity names assets: with `/` separators on every platform.
+fn asset_path(relative: &Path) -> String {
+    relative.iter().map(|part| part.to_string_lossy()).join("/")
 }
 
 /// The build profile in `text`, or `None` if it has no name or build target.
@@ -227,6 +228,12 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn asset_paths_have_forward_slashes() {
+        let relative: PathBuf = ["Assets", "Profiles", "iOS.asset"].iter().collect();
+        assert_eq!(asset_path(&relative), "Assets/Profiles/iOS.asset");
     }
 
     #[test]

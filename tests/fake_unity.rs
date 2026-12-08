@@ -36,7 +36,7 @@ fn main() -> ExitCode {
     }
 }
 
-/// The tests, run in order.
+/// The tests, each run in a process of its own, several at a time (see [`harness::run`]).
 const TESTS: &[(&str, fn())] = &[
     (
         "batch_build_succeeds_and_removes_the_injected_script",
@@ -106,6 +106,11 @@ const TESTS: &[(&str, fn())] = &[
     (
         "open_with_a_profile_or_a_leftover_profile",
         open_with_a_profile_or_a_leftover_profile,
+    ),
+    #[cfg(unix)]
+    (
+        "the_first_editor_can_be_installed",
+        unix::the_first_editor_can_be_installed,
     ),
     #[cfg(unix)]
     (
@@ -717,6 +722,35 @@ mod unix {
     use super::*;
     use std::os::unix::process::ExitStatusExt;
 
+    /// Unix only, since it needs its own release cache.
+    pub fn the_first_editor_can_be_installed() {
+        let env = TestEnv::new("first-editor");
+        fs::create_dir_all(env.root.join("Editors")).unwrap();
+        let link = format!("unityhub://{UNITY_VERSION}/abc");
+        env.seed_release_cache(&format!(
+            r#"{{"version":"{UNITY_VERSION}","releaseDate":"2024-01-01T00:00:00Z","stream":"LTS",
+            "releaseNotes":{{"type":"MD","url":""}},"shortRevision":"abc","skuFamily":"CLASSIC",
+            "unityHubDeepLink":"{link}"}}"#
+        ));
+
+        // A dry run, so that Unity Hub is not opened.
+        let install = || {
+            env.ucom(&["install", UNITY_VERSION, "-n"])
+                .output()
+                .unwrap()
+        };
+        let output = install();
+        assert_success(&output);
+        assert_contains(&stdout(&output), &link);
+
+        // The default editor directory does not exist before the first editor is installed, but
+        // one that is set must.
+        fs::remove_dir(env.root.join("Editors")).unwrap();
+        let output = install();
+        assert!(!output.status.success(), "{}", describe(&output));
+        assert_contains(&stderr(&output), "is not a directory");
+    }
+
     pub fn cancelled_batch_build_removes_the_injected_script() {
         let env = TestEnv::new("batch-cancel");
         env.install_fake_editor();
@@ -838,7 +872,7 @@ impl TestEnv {
         fs::create_dir_all(version_file.parent().unwrap()).unwrap();
         fs::write(&version_file, format!("m_EditorVersion: {UNITY_VERSION}\n")).unwrap();
         fs::create_dir_all(env.project().join("Assets")).unwrap();
-        env.seed_release_cache();
+        env.seed_release_cache("");
         env
     }
 
@@ -867,9 +901,10 @@ impl TestEnv {
         cmd
     }
 
-    /// Writes a fresh, empty release data cache, so that ucom does not download anything.
+    /// Writes a fresh release data cache with `releases` (JSON objects, or nothing), so that ucom
+    /// does not download anything.
     /// On Windows the cache directory cannot be redirected, so ucom uses the real one there.
-    fn seed_release_cache(&self) {
+    fn seed_release_cache(&self, releases: &str) {
         let cache = if cfg!(target_os = "macos") {
             self.root.join("home/Library/Caches/ucom")
         } else {
@@ -879,7 +914,7 @@ impl TestEnv {
         let now = chrono::Utc::now().to_rfc3339();
         fs::write(
             cache.join("releases_dataset.json"),
-            format!(r#"{{"lastUpdate":"{now}","lastFullUpdate":"{now}","suggestedVersion":null,"releases":[]}}"#),
+            format!(r#"{{"lastUpdate":"{now}","lastFullUpdate":"{now}","suggestedVersion":null,"releases":[{releases}]}}"#),
         )
         .unwrap();
     }
@@ -1279,10 +1314,14 @@ mod fake {
                     write_result(Path::new(&result_file), "", &output, &platform, errors);
                 }
                 announce_started();
-                if mode != "batch" {
-                    thread::sleep(Duration::from_secs(60));
+                match mode {
+                    "batch" => ExitCode::SUCCESS,
+                    "batch-failed" => ExitCode::FAILURE,
+                    _ => {
+                        thread::sleep(Duration::from_secs(60));
+                        ExitCode::SUCCESS
+                    }
                 }
-                ExitCode::SUCCESS
             }
             "open" => {
                 // An editor that is opened and closed again; the test reads its arguments.
@@ -1453,11 +1492,12 @@ mod fake {
 
 mod harness {
     use super::*;
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     /// libtest options that take a separate value, which must not be read as a filter.
     const OPTIONS_WITH_VALUE: &[&str] = &[
         "--skip",
-        "--test-threads",
         "--format",
         "--color",
         "--logfile",
@@ -1466,8 +1506,10 @@ mod harness {
     ];
 
     /// Runs the tests selected by the arguments, like the standard harness: name filters
-    /// (substring, or the whole name with `--exact`) and `--skip <pattern>`. Other libtest
-    /// options are accepted and ignored.
+    /// (substring, or the whole name with `--exact`), `--skip <pattern>` and `--test-threads <n>`.
+    /// Other libtest options are accepted and ignored.
+    ///
+    /// A single test runs in this process; several run in parallel, see [`run_parallel`].
     pub fn run(tests: &[(&str, fn())]) -> ExitCode {
         let args: Vec<String> = env::args().skip(1).collect();
         if args.iter().any(|a| a == "--list") {
@@ -1476,10 +1518,15 @@ mod harness {
         let exact = args.iter().any(|a| a == "--exact");
         let mut filters = Vec::new();
         let mut skips = Vec::new();
+        let mut threads = thread::available_parallelism().map_or(1, usize::from);
         let mut rest = args.iter();
         while let Some(arg) = rest.next() {
             if arg == "--skip" {
                 skips.extend(rest.next());
+            } else if arg == "--test-threads" {
+                threads = parse_threads(rest.next().map_or("", String::as_str));
+            } else if let Some(value) = arg.strip_prefix("--test-threads=") {
+                threads = parse_threads(value);
             } else if OPTIONS_WITH_VALUE.contains(&arg.as_str()) {
                 rest.next();
             } else if !arg.starts_with('-') {
@@ -1500,18 +1547,22 @@ mod harness {
             .collect();
 
         println!("\nrunning {} tests", selected.len());
-        let mut failed = Vec::new();
-        for (name, test) in &selected {
-            match panic::catch_unwind(test) {
-                Ok(()) => println!("test {name} ... ok"),
-                Err(_) => {
-                    println!("test {name} ... FAILED");
-                    failed.push(*name);
-                }
+        let failed = if let [(name, test)] = selected[..] {
+            let passed = panic::catch_unwind(test).is_ok();
+            println!("test {name} ... {}", outcome(passed));
+            if passed { Vec::new() } else { vec![*name] }
+        } else {
+            let names: Vec<_> = selected.iter().map(|(name, _)| *name).collect();
+            run_parallel(&names, threads)
+        };
+
+        if !failed.is_empty() && selected.len() > 1 {
+            println!("\nfailures:");
+            for name in &failed {
+                println!("    {name}");
             }
         }
-
-        let result = if failed.is_empty() { "ok" } else { "FAILED" };
+        let result = outcome(failed.is_empty());
         println!(
             "\ntest result: {result}. {} passed; {} failed\n",
             selected.len() - failed.len(),
@@ -1521,6 +1572,46 @@ mod harness {
             ExitCode::SUCCESS
         } else {
             ExitCode::FAILURE
+        }
+    }
+
+    /// Runs each test in a process of its own, at most `threads` at a time, and returns the names
+    /// of those that failed. A test's output is printed only if it fails.
+    ///
+    /// Processes rather than threads, because a test copies an executable and then starts it: on
+    /// Linux that fails ("text file busy") if another thread starts a process during the copy.
+    fn run_parallel<'a>(names: &[&'a str], threads: usize) -> Vec<&'a str> {
+        let exe = env::current_exe().unwrap();
+        let next = AtomicUsize::new(0);
+        let failed = Mutex::new(Vec::new());
+        thread::scope(|scope| {
+            for _ in 0..threads.min(names.len()) {
+                scope.spawn(|| {
+                    while let Some(&name) = names.get(next.fetch_add(1, Ordering::Relaxed)) {
+                        let output = Command::new(&exe).args(["--exact", name]).output().unwrap();
+                        let passed = output.status.success();
+                        // Held while printing, so that the output of two tests is not mixed.
+                        let mut failed = failed.lock().unwrap();
+                        println!("test {name} ... {}", outcome(passed));
+                        if !passed {
+                            println!("{}", describe(&output));
+                            failed.push(name);
+                        }
+                    }
+                });
+            }
+        });
+        failed.into_inner().unwrap()
+    }
+
+    fn outcome(passed: bool) -> &'static str {
+        if passed { "ok" } else { "FAILED" }
+    }
+
+    fn parse_threads(value: &str) -> usize {
+        match value.parse() {
+            Ok(threads) if threads > 0 => threads,
+            _ => panic!("--test-threads needs a number above 0, not {value:?}"),
         }
     }
 }

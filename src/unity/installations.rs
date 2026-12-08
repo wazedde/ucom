@@ -178,29 +178,35 @@ impl Installations {
             .map_err(|message| anyhow!("{message}"))
     }
 
-    /// Resolves the Unity editor directory from the environment variable or the default path,
-    /// and checks that it holds at least one installation.
+    /// Resolves the Unity editor directory ([`Self::configured_editor_dir`]), and checks that it
+    /// holds at least one installation.
     fn resolve_unity_editor_directory() -> anyhow::Result<PathBuf> {
-        let Some(path) = env::var_os(ENV_EDITOR_DIR).map(PathBuf::from) else {
-            let path = platform::default_editor_dir().with_context(|| {
-                format!("Cannot find the home directory for the default editor directory; set `{ENV_EDITOR_DIR}`")
-            })?;
-            ensure!(
-                Self::contains_installations(&path)?,
-                "No Unity installations found in `{}`. Set `{ENV_EDITOR_DIR}` or install Unity.",
-                path.normalized_display()
+        let path = Self::configured_editor_dir()?;
+        if !Self::contains_installations(&path)? {
+            let dir = path.normalized_display();
+            if env::var_os(ENV_EDITOR_DIR).is_some() {
+                bail!(
+                    "No Unity installations found in `{dir}`, the editor directory set by `{ENV_EDITOR_DIR}`."
+                );
+            }
+            bail!(
+                "No Unity installations found in `{dir}`. Set `{ENV_EDITOR_DIR}` or install Unity."
             );
-            return Ok(path);
-        };
+        }
+        Ok(path)
+    }
 
+    /// The Unity editor directory from the environment variable, which must exist, or the default
+    /// path, which does not exist before the first editor is installed.
+    fn configured_editor_dir() -> anyhow::Result<PathBuf> {
+        let Some(path) = env::var_os(ENV_EDITOR_DIR).map(PathBuf::from) else {
+            return platform::default_editor_dir().with_context(|| {
+                format!("Cannot find the home directory for the default editor directory; set `{ENV_EDITOR_DIR}`")
+            });
+        };
         ensure!(
             path.is_dir(),
             "The editor directory set by `{ENV_EDITOR_DIR}` is not a directory: `{}`",
-            path.normalized_display()
-        );
-        ensure!(
-            Self::contains_installations(&path)?,
-            "No Unity installations found in `{}`, the editor directory set by `{ENV_EDITOR_DIR}`.",
             path.normalized_display()
         );
         Ok(path)
@@ -237,9 +243,11 @@ impl Version {
         Ok(editor_dir_in(Installations::editor_parent_dir()?, self))
     }
 
-    /// Returns true if the editor is installed.
+    /// Returns true if the editor is installed. Not an error if no editor is installed at all.
     pub fn is_editor_installed(self) -> anyhow::Result<bool> {
-        Ok(self.editor_dir()?.exists())
+        let dir = editor_dir_in(&Installations::configured_editor_dir()?, self);
+        dir.try_exists()
+            .with_context(|| format!("Cannot read `{}`", dir.normalized_display()))
     }
 
     /// Returns the path to the editor executable.
