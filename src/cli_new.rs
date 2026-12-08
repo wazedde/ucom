@@ -32,9 +32,11 @@ pub struct NewArguments {
     /// project is empty. Needs Unity 6 or newer. Without a value, lists the templates and creates
     /// nothing, as 'ucom editor templates' does.
     ///
-    /// The name of a template that comes with the Unity version, as 'ucom editor templates' lists
-    /// them, or the path of a template archive ('.tgz') or folder. A folder in the current
-    /// directory needs './' in front of its name.
+    /// A name that 'ucom editor templates' lists, the full package name of another template in
+    /// Unity's package registry (e.g., 'com.unity.template.vr'), or the path of a template archive
+    /// ('.tgz') or folder. A folder in the current directory needs './' in front of its name.
+    ///
+    /// A template that does not come with the Unity version is downloaded, and kept in ucom's cache.
     ///
     /// With '--add builder', Unity first creates the project in batch mode, then starts again
     /// to open it; arguments after '--' are only for the first run.

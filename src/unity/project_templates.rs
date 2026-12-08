@@ -1,5 +1,5 @@
-//! The project templates that come with an installed editor, which `ucom new --template` creates
-//! projects from.
+//! The project templates that `ucom new --template` creates projects from: those that come with an
+//! installed editor, and those in Unity's package registry.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -8,6 +8,7 @@ use anyhow::bail;
 use itertools::Itertools;
 use path_absolutize::Absolutize;
 
+use crate::unity::template_registry::TemplateDownload;
 use crate::unity::{Major, Version};
 use crate::utils::path_ext::PlatformConsistentPathExt;
 
@@ -22,6 +23,24 @@ const PACKAGE_PREFIX: &str = "com.unity.template.";
 const ALIASES: &[(&str, &str)] = &[
     ("universal-3d", "urp-blank"),
     ("universal-2d", "2d-cross-platform-2d"),
+    ("hdrp", "hdrp-blank"),
+];
+
+/// The templates in Unity's package registry that can be given by their short name and are listed,
+/// without [`PACKAGE_PREFIX`], sorted by short name. The registry has no list of them. Each has a
+/// version for every Unity that ucom supports templates in ([`MIN_TEMPLATE_VERSION`]).
+const DOWNLOADABLE: &[&str] = &[
+    "2d",
+    "3d",
+    "ar-mobile",
+    "fps",
+    "hdrp-blank",
+    "mixed-reality",
+    "mobile2d",
+    "platformer",
+    "urp-blank",
+    "vr",
+    "vr-multiplayer",
 ];
 
 /// A project template that comes with an editor: a package in an archive.
@@ -59,20 +78,78 @@ impl ProjectTemplate {
             .unwrap_or(&self.package)
     }
 
-    /// The short name to give with `--template`: the name Unity Hub uses if the package is called
-    /// something else.
+    /// The short name to give with `--template`.
     pub fn name(&self) -> &str {
-        let package = self.short_package();
-        ALIASES
-            .iter()
-            .find(|(_, aliased)| *aliased == package)
-            .map_or(package, |(alias, _)| alias)
+        short_name(self.short_package())
+    }
+}
+
+/// The short name of a template, from its package without [`PACKAGE_PREFIX`]: the name Unity Hub uses
+/// if the package is called something else.
+fn short_name(short_package: &str) -> &str {
+    ALIASES
+        .iter()
+        .find(|(_, package)| *package == short_package)
+        .map_or(short_package, |(alias, _)| alias)
+}
+
+/// Whether a `--template` value, in lower case, means the template of a package, given without
+/// [`PACKAGE_PREFIX`].
+fn means(value: &str, short_package: &str) -> bool {
+    let name = value.strip_prefix(PACKAGE_PREFIX).unwrap_or(value);
+    name == short_name(short_package) || name == short_package
+}
+
+/// A template in Unity's package registry.
+pub struct DownloadableTemplate(&'static str);
+
+impl DownloadableTemplate {
+    /// The short name to give with `--template`.
+    pub fn name(&self) -> &str {
+        short_name(self.0)
     }
 
-    fn is_called(&self, name: &str) -> bool {
-        [self.name(), self.short_package(), &self.package]
-            .iter()
-            .any(|n| n.eq_ignore_ascii_case(name))
+    /// The package name.
+    pub fn package(&self) -> String {
+        format!("{PACKAGE_PREFIX}{}", self.0)
+    }
+}
+
+/// The listed templates in Unity's package registry, sorted by name, without those that come with
+/// the editor (`bundled`).
+pub fn downloadable_templates(bundled: &[ProjectTemplate]) -> Vec<DownloadableTemplate> {
+    DOWNLOADABLE
+        .iter()
+        .map(|package| DownloadableTemplate(package))
+        .filter(|t| bundled.iter().all(|b| b.name() != t.name()))
+        .collect()
+}
+
+/// Where the template for a new project is.
+#[derive(Debug)]
+pub enum TemplateSource {
+    /// An archive or folder on this computer.
+    Local(PathBuf),
+    /// In Unity's package registry.
+    Registry(TemplateDownload),
+}
+
+impl TemplateSource {
+    /// The archive or folder for Unity. A template from the registry is only there after
+    /// [`Self::fetch`].
+    pub fn path(&self) -> &Path {
+        match self {
+            Self::Local(path) => path,
+            Self::Registry(download) => &download.path,
+        }
+    }
+
+    /// Downloads the template if it is not on this computer.
+    pub fn fetch(&self, show_progress: bool) -> anyhow::Result<()> {
+        match self {
+            Self::Local(_) => Ok(()),
+            Self::Registry(download) => download.fetch(show_progress),
+        }
     }
 }
 
@@ -110,9 +187,9 @@ fn bundled_templates(editor_dir: &Path) -> Vec<ProjectTemplate> {
         .collect()
 }
 
-/// The archive or folder of the template that `value` (`--template`) means, for a project in Unity
-/// `version`: a path, or the name of a template that comes with the editor.
-pub fn resolve_project_template(value: &str, version: Version) -> anyhow::Result<PathBuf> {
+/// The template that `value` (`--template`) means, for a project in Unity `version`: a path, or the
+/// name of a template that comes with the editor or is in Unity's package registry.
+pub fn resolve_project_template(value: &str, version: Version) -> anyhow::Result<TemplateSource> {
     ensure_templates_supported(version)?;
     if is_path(value) {
         let path = Path::new(value).absolutize()?;
@@ -122,18 +199,35 @@ pub fn resolve_project_template(value: &str, version: Version) -> anyhow::Result
                 path.normalized_display()
             );
         }
-        return Ok(path.into_owned());
+        return Ok(TemplateSource::Local(path.into_owned()));
     }
-    let templates = bundled_templates(&version.editor_dir()?);
-    if let Some(template) = templates.iter().find(|t| t.is_called(value)) {
-        return Ok(template.path.clone());
+
+    let name = value.to_ascii_lowercase();
+    let bundled = bundled_templates(&version.editor_dir()?);
+    if let Some(template) = bundled.iter().find(|t| means(&name, t.short_package())) {
+        return Ok(TemplateSource::Local(template.path.clone()));
     }
-    let available = if templates.is_empty() {
-        "none".to_owned()
-    } else {
-        templates.iter().map(ProjectTemplate::name).join(", ")
-    };
+    if let Some(package) = registry_package(&name) {
+        return TemplateDownload::find(&package, version).map(TemplateSource::Registry);
+    }
+
+    let downloadable = downloadable_templates(&bundled);
+    let available = bundled
+        .iter()
+        .map(ProjectTemplate::name)
+        .chain(downloadable.iter().map(DownloadableTemplate::name))
+        .join(", ");
     bail!("Unity {version} has no template '{value}'. Available: {available}")
+}
+
+/// The package in Unity's package registry that a `--template` value, in lower case, means: a listed
+/// template, or any other by its full package name.
+fn registry_package(value: &str) -> Option<String> {
+    DOWNLOADABLE
+        .iter()
+        .find(|package| means(value, package))
+        .map(|package| DownloadableTemplate(package).package())
+        .or_else(|| value.starts_with(PACKAGE_PREFIX).then(|| value.to_owned()))
 }
 
 /// Whether a `--template` value is a path rather than a name.
@@ -191,10 +285,10 @@ mod tests {
     fn a_template_goes_by_hubs_name_and_its_package_name() {
         let urp = template("com.unity.template.urp-blank-17.2.6.tgz").unwrap();
         assert_eq!(urp.name(), "universal-3d");
-        assert!(urp.is_called("Universal-3D"));
-        assert!(urp.is_called("urp-blank"));
-        assert!(urp.is_called("com.unity.template.urp-blank"));
-        assert!(!urp.is_called("3d"));
+        assert!(means("universal-3d", urp.short_package()));
+        assert!(means("urp-blank", urp.short_package()));
+        assert!(means("com.unity.template.urp-blank", urp.short_package()));
+        assert!(!means("3d", urp.short_package()));
 
         for file in [
             "com.unity.template.2d-cross-platform-2d-7.0.0.tgz",
@@ -218,6 +312,32 @@ mod tests {
         // Also for a path, before looking whether it exists.
         let error = resolve_project_template("./nothere.tgz", "2021.3.45f2".parse().unwrap());
         assert!(error.unwrap_err().to_string().contains("6000 or newer"));
+    }
+
+    #[test]
+    fn registry_templates_go_by_short_or_full_name() {
+        let package = registry_package;
+        let hdrp = Some("com.unity.template.hdrp-blank".to_owned());
+        assert_eq!(package("hdrp"), hdrp);
+        assert_eq!(package("hdrp-blank"), hdrp);
+        assert_eq!(package("com.unity.template.hdrp-blank"), hdrp);
+        assert_eq!(
+            package("com.unity.template.other"),
+            Some("com.unity.template.other".to_owned())
+        );
+        assert_eq!(package("other"), None);
+    }
+
+    #[test]
+    fn templates_that_come_with_the_editor_are_not_downloadable() {
+        let names = |bundled: &[ProjectTemplate]| -> Vec<String> {
+            let templates = downloadable_templates(bundled);
+            templates.iter().map(|t| t.name().to_owned()).collect()
+        };
+        assert!(names(&[]).is_sorted());
+        assert!(names(&[]).contains(&"universal-3d".to_owned()));
+        let urp = template("com.unity.template.urp-blank-17.2.6.tgz").unwrap();
+        assert!(!names(&[urp]).contains(&"universal-3d".to_owned()));
     }
 
     #[test]

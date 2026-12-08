@@ -23,9 +23,9 @@ pub enum EditorCommand {
     /// Opens Unity Hub to install it, after asking for confirmation (skip with -y).
     Install(InstallArguments),
 
-    /// List the project templates of an installed Unity version, for 'ucom new --template'.
+    /// List the project templates for an installed Unity version, for 'ucom new --template'.
     ///
-    /// Needs Unity 6 or newer.
+    /// Shows those that come with the Unity version and those that ucom can download. Needs Unity 6 or newer.
     Templates(TemplatesArguments),
 }
 

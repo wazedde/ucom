@@ -90,7 +90,9 @@ pub fn new_project(arguments: NewArguments) -> anyhow::Result<()> {
 
     let mut create = unity().add_arg("-createProject").add_arg(&*project_dir);
     if let Some(template) = &template {
-        create = create.add_arg("-cloneFromTemplate").add_arg(template);
+        create = create
+            .add_arg("-cloneFromTemplate")
+            .add_arg(template.path());
     }
     let default_log = project_dir.join("Logs").join("ucom-new.log");
     if create_first {
@@ -126,6 +128,11 @@ pub fn new_project(arguments: NewArguments) -> anyhow::Result<()> {
             .bold_all()
         );
         report_version_issues(version);
+    }
+
+    if let Some(template) = &template {
+        // Before the project's directory is made, so that a failed download leaves nothing behind.
+        template.fetch(!verbosity.is_quiet())?;
     }
 
     add_files(&project_dir, &files_before, verbosity)?;

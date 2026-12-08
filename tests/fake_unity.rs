@@ -125,6 +125,16 @@ const TESTS: &[(&str, fn())] = &[
     ),
     #[cfg(unix)]
     (
+        "new_uses_a_downloaded_template",
+        unix::new_uses_a_downloaded_template,
+    ),
+    #[cfg(unix)]
+    (
+        "cancelled_template_download_leaves_nothing",
+        unix::cancelled_template_download_leaves_nothing,
+    ),
+    #[cfg(unix)]
+    (
         "the_first_editor_can_be_installed",
         unix::the_first_editor_can_be_installed,
     ),
@@ -833,6 +843,13 @@ fn new_passes_the_template_to_unity() {
         .unwrap();
     assert_contains(&stderr(&output), "'MyGame' is the --template value");
 
+    // In any case, also for the full package name.
+    for template in ["Universal-3D", "Com.Unity.Template.URP-blank"] {
+        let output = new(&["--template", template, "-n"]);
+        assert_success(&output);
+        assert_contains(&stdout(&output), "urp-blank-17.2.6.tgz");
+    }
+
     let output = new(&["--template", "universal-3d", "--wait"]);
     assert_success(&output);
     let runs = env.unity_runs();
@@ -911,6 +928,102 @@ fn new_adds_the_builder_after_unity_created_the_project() {
 mod unix {
     use super::*;
     use std::os::unix::process::ExitStatusExt;
+
+    /// Unix only, since it needs its own cache, which holds the registry's answer and the template
+    /// so that nothing is downloaded.
+    pub fn new_uses_a_downloaded_template() {
+        let env = TestEnv::new("new-download");
+        env.install_fake_editor();
+        let archive = env.cache_dir().join("com.unity.template.fps-5.1.6.tgz");
+        fs::write(&archive, "").unwrap();
+        fs::write(
+            env.cache_dir()
+                .join("https___packages_unity_com_com_unity_template_fps"),
+            r#"{"versions":{
+                "5.1.6":{"unity":"6000.0","dist":{"tarball":"http://127.0.0.1:9/a"}},
+                "6.0.0":{"unity":"6000.6","dist":{"tarball":"http://127.0.0.1:9/b"}}}}"#,
+        )
+        .unwrap();
+
+        let output = env.ucom(&["editor", "templates"]).output().unwrap();
+        assert_success(&output);
+        assert_contains(&stdout(&output), "com.unity.template.fps");
+
+        let new = |extra: &[&str]| {
+            let mut args = vec!["--template", "fps", "--wait"];
+            args.extend(extra);
+            env.new_project(&env.path_arg("Game"), "create", &args)
+        };
+        assert_success(&new(&[]));
+        let runs = env.unity_runs();
+        assert_contains(
+            &runs[0],
+            &format!("-cloneFromTemplate {}", archive.display()),
+        );
+
+        // Not in the cache: a dry run does not download it, and a failed download leaves nothing.
+        fs::remove_file(&archive).unwrap();
+        fs::remove_dir_all(env.root.join("Game")).unwrap();
+        let output = new(&["-n"]);
+        assert_success(&output);
+        assert_contains(&stdout(&output), &archive.to_string_lossy());
+        let output = new(&[]);
+        assert_eq!(output.status.code(), Some(1), "{}", describe(&output));
+        assert_contains(&stderr(&output), "com.unity.template.fps 5.1.6");
+        assert!(!env.root.join("Game").exists());
+        assert_eq!(env.unity_runs().len(), 1);
+    }
+
+    pub fn cancelled_template_download_leaves_nothing() {
+        let env = TestEnv::new("new-download-cancel");
+        env.install_fake_editor();
+        // A server that sends the template very slowly.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/fps.tgz", listener.local_addr().unwrap());
+        thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let _ = std::io::Read::read(&mut stream, &mut [0; 4096]);
+            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100000\r\n\r\n");
+            while stream.write_all(b"x").is_ok() {
+                thread::sleep(Duration::from_millis(50));
+            }
+        });
+        fs::write(
+            env.cache_dir()
+                .join("https___packages_unity_com_com_unity_template_fps"),
+            format!(
+                r#"{{"versions":{{"5.1.6":{{"unity":"6000.0","dist":{{"tarball":"{url}"}}}}}}}}"#
+            ),
+        )
+        .unwrap();
+        let archives = || {
+            fs::read_dir(env.cache_dir())
+                .unwrap()
+                .flatten()
+                .filter(|e| e.file_name().to_string_lossy().contains("fps-5.1.6"))
+                .count()
+        };
+
+        let game = env.path_arg("Game");
+        let ucom = RunningUcom::spawn(
+            env.ucom(&["new", &game, "-u", UNITY_VERSION, "--template", "fps"])
+                .env(FAKE_MODE, "create"),
+        );
+        wait_until("the download to start", || archives() > 0);
+        ucom.ctrl_c();
+        let output = ucom.wait();
+
+        assert_eq!(
+            output.status.signal(),
+            Some(libc::SIGINT),
+            "{}",
+            describe(&output)
+        );
+        assert_contains(&stderr(&output), "Cancelled");
+        assert_eq!(archives(), 0, "partial download left behind");
+        assert!(!Path::new(&game).exists());
+        assert!(env.unity_runs().is_empty());
+    }
 
     /// Unix only, since it needs its own release cache.
     pub fn the_first_editor_can_be_installed() {
@@ -1091,15 +1204,20 @@ impl TestEnv {
         cmd
     }
 
+    /// This environment's cache directory, except on Windows.
+    fn cache_dir(&self) -> PathBuf {
+        if cfg!(target_os = "macos") {
+            self.root.join("home/Library/Caches/ucom")
+        } else {
+            self.root.join("home/.cache/ucom")
+        }
+    }
+
     /// Writes a fresh release data cache with `releases` (JSON objects, or nothing), so that ucom
     /// does not download anything.
     /// On Windows the cache directory cannot be redirected, so ucom uses the real one there.
     fn seed_release_cache(&self, releases: &str) {
-        let cache = if cfg!(target_os = "macos") {
-            self.root.join("home/Library/Caches/ucom")
-        } else {
-            self.root.join("home/.cache/ucom")
-        };
+        let cache = self.cache_dir();
         fs::create_dir_all(&cache).unwrap();
         let now = chrono::Utc::now().to_rfc3339();
         fs::write(

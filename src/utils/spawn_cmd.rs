@@ -299,7 +299,7 @@ pub fn wait_with_stdout(mut cmd: Command, on_cancel: OnCancel) -> Result<(), Com
 
 /// Returns [`CommandError::Cancelled`] if the user has already cancelled, for example while the
 /// caller prepared the command, so that no process is started.
-fn ensure_not_cancelled() -> Result<(), CommandError> {
+pub fn ensure_not_cancelled() -> Result<(), CommandError> {
     if cancel::is_cancelled() {
         Err(CommandError::Cancelled)
     } else {
