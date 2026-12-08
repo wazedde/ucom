@@ -243,11 +243,14 @@ impl Version {
         Ok(editor_dir_in(Installations::editor_parent_dir()?, self))
     }
 
-    /// Returns true if the editor is installed. Not an error if no editor is installed at all.
+    /// Returns true if the editor is installed: its executable exists, not only its folder, which
+    /// can be left after it is removed. Not an error if no editor is installed at all.
     pub fn is_editor_installed(self) -> anyhow::Result<bool> {
-        let dir = editor_dir_in(&Installations::configured_editor_dir()?, self);
-        dir.try_exists()
-            .with_context(|| format!("Cannot read `{}`", dir.normalized_display()))
+        let exe_path = editor_dir_in(&Installations::configured_editor_dir()?, self)
+            .join(platform::UNITY_EDITOR_EXE);
+        exe_path
+            .try_exists()
+            .with_context(|| format!("Cannot read `{}`", exe_path.normalized_display()))
     }
 
     /// Returns the path to the editor executable.

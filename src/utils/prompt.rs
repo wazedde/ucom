@@ -4,13 +4,18 @@ use std::io::{BufRead, IsTerminal, Write};
 
 use anyhow::{Context, bail};
 
+/// Whether the user can be asked a question: stdin is a terminal.
+pub fn can_ask() -> bool {
+    std::io::stdin().is_terminal()
+}
+
 /// Asks a yes/no question on stderr and reads the answer from stdin. Only `y` or `yes` (any
 /// case) is a yes; anything else, including an empty line, is a no.
 ///
-/// Fails when stdin is not a terminal, so a script never waits for an answer that cannot come;
+/// Fails when the user cannot be asked ([`can_ask`]), so a script never waits for an answer that cannot come;
 /// commands offer `-y` for that.
 pub fn confirm(question: &str) -> anyhow::Result<bool> {
-    if !std::io::stdin().is_terminal() {
+    if !can_ask() {
         bail!("Cannot ask \"{question}\": input is not a terminal. Add -y to answer yes");
     }
 

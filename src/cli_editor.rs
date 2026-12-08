@@ -20,7 +20,8 @@ pub enum EditorCommand {
 
     /// Install a Unity version.
     ///
-    /// Opens Unity Hub to install it, after asking for confirmation (skip with -y).
+    /// Opens Unity Hub to install it, after showing its size and asking for confirmation (skip
+    /// with -y).
     Install(InstallArguments),
 
     /// List the project templates for an installed Unity version, for 'ucom new --template'.

@@ -9,6 +9,7 @@ pub mod build_profile;
 pub mod build_target;
 pub mod editor_modules;
 pub mod editor_process;
+pub mod editor_size;
 pub mod installations;
 pub mod project;
 pub mod project_templates;

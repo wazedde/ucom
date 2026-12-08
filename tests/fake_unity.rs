@@ -1043,16 +1043,29 @@ mod unix {
         // A dry run, so that Unity Hub is not opened.
         let install = || {
             env.ucom(&["install", UNITY_VERSION, "-n"])
+                // Nothing listens there, so the editor's size cannot be looked up.
+                .env("ALL_PROXY", "http://127.0.0.1:9")
+                .env_remove("NO_PROXY")
+                .env_remove("no_proxy")
                 .output()
                 .unwrap()
         };
         let output = install();
         assert_success(&output);
         assert_contains(&stdout(&output), &link);
+        assert!(
+            !stdout(&output).contains("download"),
+            "{}",
+            describe(&output)
+        );
+
+        // The folder of an editor that was removed does not count as installed.
+        fs::create_dir(env.root.join("Editors").join(UNITY_VERSION)).unwrap();
+        assert_contains(&stdout(&install()), &link);
 
         // The default editor directory does not exist before the first editor is installed, but
         // one that is set must.
-        fs::remove_dir(env.root.join("Editors")).unwrap();
+        fs::remove_dir_all(env.root.join("Editors")).unwrap();
         let output = install();
         assert!(!output.status.success(), "{}", describe(&output));
         assert_contains(&stderr(&output), "is not a directory");

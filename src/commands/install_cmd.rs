@@ -1,9 +1,10 @@
 use crate::cli_install::InstallArguments;
 use crate::style_definitions::{Styled, Tone};
+use crate::unity::editor_size::EditorSize;
 use crate::unity::release_api::{UpdatePolicy, fetch_latest_releases};
 use crate::unity::release_api_data::ReleaseData;
-use crate::unity::{ProjectPath, VersionPattern, find_available_updates};
-use crate::utils::prompt::confirm;
+use crate::unity::{ProjectPath, Version, VersionPattern, find_available_updates};
+use crate::utils::prompt::{can_ask, confirm};
 use anyhow::{anyhow, bail, ensure};
 use yansi::Paint;
 
@@ -58,16 +59,25 @@ fn install_release(release: &ReleaseData, arguments: &InstallArguments) -> anyho
 
     if arguments.dry_run {
         println!(
-            "Would open Unity Hub with deep link {l} to install version {v}",
+            "Would open Unity Hub with deep link {l} to install version {v}{size}",
             l = deep_link.tone(Tone::Link),
-            v = version.bold()
+            v = version.bold(),
+            size = size_suffix(version)
         );
         return Ok(());
     }
 
-    if !arguments.yes && !confirm(&format!("Install Unity {version} with Unity Hub?"))? {
-        println!("Unity {version} was not installed");
-        return Ok(());
+    if !arguments.yes {
+        // Not looked up if `confirm` is going to fail.
+        let size = if can_ask() {
+            size_suffix(version)
+        } else {
+            String::new()
+        };
+        if !confirm(&format!("Install Unity {version} with Unity Hub?{size}"))? {
+            println!("Unity {version} was not installed");
+            return Ok(());
+        }
     }
 
     println!(
@@ -76,6 +86,13 @@ fn install_release(release: &ReleaseData, arguments: &InstallArguments) -> anyho
         v = version.bold()
     );
     open_deep_link(deep_link)
+}
+
+/// The size of the editor of `version` in brackets, after a space. Empty if it is unknown.
+fn size_suffix(version: Version) -> String {
+    EditorSize::fetch(version)
+        .map(|size| format!(" ({size})"))
+        .unwrap_or_default()
 }
 
 fn open_deep_link(deep_link: &str) -> anyhow::Result<()> {

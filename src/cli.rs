@@ -153,7 +153,8 @@ pub enum Command {
 
     /// Install a Unity version. Shortcut for 'ucom editor install'.
     ///
-    /// Opens Unity Hub to install it, after asking for confirmation (skip with -y).
+    /// Opens Unity Hub to install it, after showing its size and asking for confirmation (skip
+    /// with -y).
     #[command(visible_alias = "i")]
     Install(InstallArguments),
 
