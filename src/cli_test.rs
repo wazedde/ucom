@@ -43,14 +43,22 @@ pub struct TestArguments {
     #[arg(short = 'f', long)]
     pub force: bool,
 
-    /// Control the level of detail for displaying test results in the console.
+    /// Which test results to show. Times are in milliseconds.
     #[arg(
         long = "results",
         value_name = "RESULTS",
-        default_value = "all",
+        default_value = "classes",
         ignore_case = true
     )]
     pub show_results: ShowResults,
+
+    /// After the run, list the categories of the tests in it, for use with --categories.
+    #[arg(long)]
+    pub show_categories: bool,
+
+    /// After the run, list the assemblies of the tests in it, for use with --assemblies.
+    #[arg(long)]
+    pub show_assemblies: bool,
 
     /// How to run the Unity editor for the tests.
     #[arg(long, value_name = "MODE", default_value = "batch", ignore_case = true)]
@@ -77,7 +85,7 @@ pub struct TestArguments {
 
     /// Filter tests to run based on the assembly they belong to.
     ///
-    /// Provide a semicolon-separated list of assembly names within quotes (e.g., 'MyTests.dll;AnotherAssembly').
+    /// Provide a semicolon-separated list of assembly names without '.dll', within quotes (e.g., 'MyTests;OtherTests').
     /// Combines with other filters.
     #[arg(long, value_name = "LIST", help_heading = TEST_FILTERS)]
     pub assemblies: Option<String>,
@@ -107,13 +115,16 @@ pub enum TestMode {
 /// Controls the verbosity of test result output.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, ValueEnum)]
 pub enum ShowResults {
-    /// Display a full summary of test results, including counts and logs for failures (default).
+    /// Show each test class with its totals, and the tests that did not pass (default).
+    #[value(name = "classes")]
+    Classes,
+    /// Show every test.
     #[value(name = "all")]
     All,
-    /// Display only information about failed tests.
+    /// Show only the tests that did not pass.
     #[value(name = "errors")]
     Errors,
-    /// Suppress the display of test result summaries in the console output.
+    /// Show no tests, only the result of the run.
     #[value(name = "none")]
     None,
 }

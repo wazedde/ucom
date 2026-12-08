@@ -63,6 +63,14 @@ const TESTS: &[(&str, fn())] = &[
         test_run_without_progress_reports_from_the_results,
     ),
     (
+        "test_run_with_a_failed_tear_down_fails",
+        test_run_with_a_failed_tear_down_fails,
+    ),
+    (
+        "test_run_that_crashes_has_no_totals_for_the_last_class",
+        test_run_that_crashes_has_no_totals_for_the_last_class,
+    ),
+    (
         "test_run_with_the_log_on_stdout_shows_the_log",
         test_run_with_the_log_on_stdout_shows_the_log,
     ),
@@ -659,14 +667,20 @@ fn check_test_run(label: &str, mode: &str) -> String {
     assert_eq!(output.status.code(), Some(2), "{}", describe(&output));
     let out = stdout(&output);
     for line in [
-        "Failed: EditModeTests.FailsOnPurpose;",
-        "Skipped: EditModeTests.IsSkipped;",
-        "Passed: EditModeTests.Passes;",
+        "✗     4.087 ms  Failed: FailsOnPurpose\n      Failing on purpose\n",
+        "!     0.069 ms  Skipped: IsSkipped\n",
+        "✗ EditModeTests     1 passed, 1 failed, 1 skipped        7.36 ms\n",
     ] {
         assert_eq!(out.matches(line).count(), 1, "{line:?} once in:\n{out}");
     }
-    assert_contains(&out, "\n  Failing on purpose");
-    assert_contains(&out, "Result: Error. 3 total; 1 passed; 1 failed");
+    assert!(
+        !out.contains("EditModeTests.Passes") && !out.contains("ms  Passes"),
+        "{out}"
+    );
+    assert_contains(
+        &out,
+        "Result: Error. 1 passed, 1 failed, 1 skipped in 0.10s",
+    );
     let log = fs::read_to_string(env.project().join("Logs/ucom-tests.log")).unwrap();
     assert_contains(&log, "-automated");
     out
@@ -675,14 +689,50 @@ fn check_test_run(label: &str, mode: &str) -> String {
 fn test_run_reports_each_test_once() {
     let out = check_test_run("tests", "tests");
     // Reported while the tests ran, so before the lines about the finished run.
-    let failed = out.find("Failed: EditModeTests.FailsOnPurpose").unwrap();
+    let failed = out.find("Failed: FailsOnPurpose").unwrap();
     assert!(failed < out.find("Finished").unwrap(), "{out}");
 }
 
 fn test_run_without_progress_reports_from_the_results() {
     let out = check_test_run("tests-silent", "tests-silent");
-    let failed = out.find("Failed: EditModeTests.FailsOnPurpose").unwrap();
+    let failed = out.find("Failed: FailsOnPurpose").unwrap();
     assert!(failed > out.find("Finished").unwrap(), "{out}");
+}
+
+/// A class that failed in its tear down fails the run, although Unity exits with 0.
+fn test_run_with_a_failed_tear_down_fails() {
+    let env = TestEnv::new("tests-tear-down");
+    env.install_fake_editor();
+
+    let output = env
+        .ucom(&["test", "editmode", "-p", &env.project_arg()])
+        .env(FAKE_MODE, "tests-tear-down")
+        .output()
+        .unwrap();
+
+    assert_eq!(output.status.code(), Some(2), "{}", describe(&output));
+    let out = stdout(&output);
+    assert_contains(&out, "Failed: OneTimeTearDown\n      tear down broke\n");
+    assert_contains(&out, "1 skipped, 1 class failed in 0.10s");
+}
+
+/// A run that stops early shows the tests that failed, but no totals for the unfinished class.
+fn test_run_that_crashes_has_no_totals_for_the_last_class() {
+    let env = TestEnv::new("tests-crash");
+    env.install_fake_editor();
+
+    for mode in ["tests-crash", "tests-exit"] {
+        let output = env
+            .ucom(&["test", "editmode", "-p", &env.project_arg()])
+            .env(FAKE_MODE, mode)
+            .output()
+            .unwrap();
+
+        assert_eq!(output.status.code(), Some(1), "{}", describe(&output));
+        let out = stdout(&output);
+        assert_contains(&out, "Failed: FailsOnPurpose");
+        assert!(!out.contains("1 passed"), "{mode}: {out}");
+    }
 }
 
 fn test_run_with_the_log_on_stdout_shows_the_log() {
@@ -695,6 +745,10 @@ fn test_run_with_the_log_on_stdout_shows_the_log() {
             "editmode",
             "-p",
             &env.project_arg(),
+            "--results",
+            "all",
+            "--show-categories",
+            "--show-assemblies",
             "--",
             "-logFile",
             "-",
@@ -708,11 +762,14 @@ fn test_run_with_the_log_on_stdout_shows_the_log() {
     // Unity's log, as before ucom read it for the progress.
     assert_contains(&out, "fake unity");
     // The tests come from the report, once each, and there is no log file to point to.
-    assert_eq!(
-        out.matches("Failed: EditModeTests.FailsOnPurpose;").count(),
-        1,
-        "{out}"
+    assert_eq!(out.matches("Failed: FailsOnPurpose").count(), 1, "{out}");
+    assert_contains(
+        &out,
+        "\nCategories in this run:\n  Failing           1 test\n  Uncategorized     2 tests\n\
+         \nAssemblies in this run:\n  Game.Tests     3 tests\n",
     );
+    // With --results all, every test.
+    assert_contains(&out, "✓     3.204 ms  Passes\n");
     assert!(!out.contains(" Log "), "{out}");
     assert!(!env.project().join("Logs/ucom-tests.log").exists());
 }
@@ -1229,6 +1286,10 @@ mod fake {
     ///   test folder, and exits.
     /// - `tests`: a test run with one failed, one skipped and one passed test. Writes the test
     ///   progress messages to the log and the results to `-testResults`, and exits with 2.
+    /// - `tests-crash`: like `tests`, but exits with 1 after the last test, without results.
+    /// - `tests-tear-down`: like `tests`, but the class also failed in its tear down, and it exits
+    ///   with 0, as Unity does when no test failed.
+    /// - `tests-exit`: like `tests-crash`, but exits with 0.
     /// - `tests-silent`: like `tests`, without progress messages, as an old test framework.
     ///
     /// Started to deactivate the build profile, any mode writes settings without one instead.
@@ -1329,16 +1390,30 @@ mod fake {
                 fs::write(Path::new(&dir).join("open-args.txt"), args.join(" ")).unwrap();
                 ExitCode::SUCCESS
             }
-            "tests" | "tests-silent" => {
+            "tests" | "tests-crash" | "tests-exit" | "tests-tear-down" | "tests-silent" => {
                 let mut log = format!("fake unity {}\n", args.join(" "));
-                if mode == "tests" {
+                if mode != "tests-silent" {
                     log.push_str(UTP_LOG);
                 }
                 match arg_after("-logFile").expect("no -logFile").as_str() {
                     "-" => print!("{log}"),
                     path => fs::write(path, log).unwrap(),
                 }
-                fs::write(arg_after("-testResults").expect("no -testResults"), RESULTS).unwrap();
+                match mode {
+                    "tests-crash" => return ExitCode::FAILURE,
+                    "tests-exit" => return ExitCode::SUCCESS,
+                    _ => {}
+                }
+                let results = arg_after("-testResults").expect("no -testResults");
+                if mode == "tests-tear-down" {
+                    let failure = "<failure><message>tear down broke</message></failure>";
+                    let xml = RESULTS
+                        .replace(r#"site="Child""#, r#"site="TearDown""#)
+                        .replacen("</test-suite>", &format!("{failure}</test-suite>"), 1);
+                    fs::write(results, xml).unwrap();
+                    return ExitCode::SUCCESS;
+                }
+                fs::write(results, RESULTS).unwrap();
                 ExitCode::from(2)
             }
             "editor" | "editor-silent" => {
@@ -1379,10 +1454,11 @@ mod fake {
     /// The results of a test run with one failed, one skipped and one passed test.
     const RESULTS: &str = r#"<?xml version="1.0" encoding="utf-8"?>
 <test-run id="2" testcasecount="3" result="Failed(Child)" total="3" passed="1" failed="1" inconclusive="0" skipped="1" asserts="0" engine-version="3.5.0.0" clr-version="4.0.30319.42000" start-time="2026-12-05 09:15:42Z" end-time="2026-12-05 09:15:42Z" duration="0.1026401">
+  <test-suite type="Assembly" id="1012" name="Game.Tests.dll" fullname="/Game.Tests.dll" runstate="Runnable" testcasecount="3" result="Failed" site="Child" start-time="2026-12-05 09:15:42Z" end-time="2026-12-05 09:15:42Z" duration="0.096621" total="3" passed="1" failed="1" inconclusive="0" skipped="1" asserts="0">
   <test-suite type="TestFixture" id="1008" name="EditModeTests" fullname="EditModeTests" classname="EditModeTests" runstate="Runnable" testcasecount="3" result="Failed" site="Child" start-time="2026-12-05 09:15:42Z" end-time="2026-12-05 09:15:42Z" duration="0.096621" total="3" passed="1" failed="1" inconclusive="0" skipped="1" asserts="0">
     <properties />
     <test-case id="1011" name="FailsOnPurpose" fullname="EditModeTests.FailsOnPurpose" methodname="FailsOnPurpose" classname="EditModeTests" runstate="Runnable" seed="1" result="Failed" start-time="2026-12-05 09:15:42Z" end-time="2026-12-05 09:15:42Z" duration="0.004087" asserts="0">
-      <properties />
+      <properties><property name="Category" value="Failing" /></properties>
       <failure>
         <message><![CDATA[Failing on purpose]]></message>
       </failure>
@@ -1398,6 +1474,7 @@ mod fake {
     <test-case id="1009" name="Passes" fullname="EditModeTests.Passes" methodname="Passes" classname="EditModeTests" runstate="Runnable" seed="1" result="Passed" start-time="2026-12-05 09:15:42Z" end-time="2026-12-05 09:15:42Z" duration="0.003204" asserts="0">
       <properties />
     </test-case>
+  </test-suite>
   </test-suite>
 </test-run>
 "#;

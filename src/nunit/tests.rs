@@ -72,6 +72,9 @@ fn a_failed_test_has_its_message() {
     let failed = test_case(&tr, "FailsOnPurpose");
     assert_eq!(failed.result, TestResult::Failed);
     assert_eq!(failed.failure_message, "Failing on purpose");
+    assert_eq!(failed.categories, ["Failing"]);
+    assert_eq!(failed.assembly, "MinimalProject.EditModeTests");
+    assert!(test_case(&tr, "Passes").categories.is_empty());
     assert_eq!(test_case(&tr, "IsSkipped").result, TestResult::Skipped);
     assert_eq!(test_case(&tr, "Passes").result, TestResult::Passed);
 }

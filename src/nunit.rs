@@ -12,6 +12,8 @@ mod tests;
 pub struct TestRun {
     pub stats: TestStats,
     pub test_cases: Vec<TestCase>,
+    /// The failures outside test cases, such as in `[OneTimeTearDown]`.
+    pub suite_failures: Vec<SuiteFailure>,
 }
 
 impl TestRun {
@@ -20,8 +22,13 @@ impl TestRun {
         let xml = std::fs::read_to_string(path)?;
         let test_run = xml.parse::<elements::TestRun>()?;
         let test_cases = test_run.collect_test_cases();
+        let suite_failures = test_run.collect_suite_failures();
         let stats = test_run.stats();
-        Ok(Self { stats, test_cases })
+        Ok(Self {
+            stats,
+            test_cases,
+            suite_failures,
+        })
     }
 }
 
@@ -67,6 +74,15 @@ pub struct TestStats {
     pub duration: f64,
 }
 
+/// A failure of a test suite itself, usually a class, that its test cases do not report.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SuiteFailure {
+    pub full_name: String,
+    /// Where it failed, such as `TearDown` for `[OneTimeTearDown]`.
+    pub site: String,
+    pub message: String,
+}
+
 /// Represents a test case.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TestCase {
@@ -84,4 +100,8 @@ pub struct TestCase {
     pub failure_text: String,
     /// Why the test was skipped or ignored, for example the message of `[Ignore]`.
     pub skip_reason: String,
+    /// The categories of the test and of the suites it is in, such as its class; each once.
+    pub categories: Vec<String>,
+    /// The name of the test's assembly, without `.dll`; empty if the report does not say.
+    pub assembly: String,
 }

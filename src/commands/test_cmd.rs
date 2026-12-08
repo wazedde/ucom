@@ -1,6 +1,5 @@
 use crate::cli::Verbosity;
 use crate::commands::unity_command_builder::print_command_if_verbose;
-use std::fmt::{self, Display, Formatter};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -16,10 +15,9 @@ use crate::commands::build_profiles::{
     checked_profile_to_deactivate, deactivate_with_injected_script, print_deactivation,
     profile_suffix, requested_profile,
 };
-use crate::commands::output::INDENT;
 use crate::commands::project_setup::ProjectSetup;
 use crate::commands::unity_command_builder::UnityCommandBuilder;
-use crate::nunit::{TestCase, TestResult, TestRun};
+use crate::nunit::{TestCase, TestRun};
 use crate::style_definitions::{Styled, Tone};
 use crate::unity::ProjectPath;
 use crate::unity::build_profile::BuildProfile;
@@ -32,8 +30,12 @@ use crate::utils::status_line::print_status;
 use crate::utils::{ReportedFailure, fail_unless_dry_run, remove_old_log_file};
 
 mod progress;
+mod report;
 
 use progress::{LiveReport, TestProgress};
+use report::{
+    Case, Counts, ResultPrinter, write_assemblies, write_categories, write_suite_failure,
+};
 
 /// Unity's log of a test run, in the project, unless the Unity arguments name another.
 const TEST_LOG: &str = "Logs/ucom-tests.log";
@@ -120,14 +122,17 @@ pub fn run_tests(arguments: &TestArguments) -> anyhow::Result<()> {
         Some(log_file) => wait_with_log(test_command, log_file, &mut progress),
         None => wait_with_stdout(test_command, OnCancel::Kill),
     };
-    let live = progress.finish();
-
     let tests_failed = match tests_result {
         Ok(()) => false,
         Err(e) if e.exit_code() == Some(i32::from(TESTS_FAILED_EXIT_CODE)) => true,
-        // Returned with its type, so that `main` recognises a cancellation.
-        Err(e) => return Err(e.into()),
+        Err(e) => {
+            progress.finish(false);
+            // Returned with its type, so that `main` recognises a cancellation.
+            return Err(e.into());
+        }
     };
+    // Without a report, the run did not complete, whatever Unity's exit code.
+    let live = progress.finish(output_path.exists());
 
     if !output_path.exists() {
         // Stupid workaround for Unity not returning an error when project is already open.
@@ -140,16 +145,26 @@ pub fn run_tests(arguments: &TestArguments) -> anyhow::Result<()> {
         );
     }
 
+    let test_run = TestRun::from_file(&output_path).with_context(|| {
+        format!(
+            "Cannot read the test results in {}",
+            output_path.normalized_display()
+        )
+    })?;
+    // Unity exits with 0 if all that failed is a `[OneTimeTearDown]`.
+    let tests_failed = tests_failed || !test_run.suite_failures.is_empty();
+
     print_results(
         arguments,
         start_time,
         &description,
+        &test_run,
         &output_path,
         log_file.as_deref(),
         live,
         tests_failed,
         verbosity,
-    )?;
+    );
 
     if tests_failed {
         return Err(tests_failed_error().into());
@@ -217,12 +232,13 @@ fn print_results(
     arguments: &TestArguments,
     start_time: Instant,
     description: &str,
+    test_run: &TestRun,
     output_path: &Path,
     log_file: Option<&Path>,
     live: LiveReport,
     tests_failed: bool,
     verbosity: Verbosity,
-) -> anyhow::Result<()> {
+) {
     let (result, tone) = if tests_failed {
         ("Error", Tone::Error)
     } else {
@@ -242,10 +258,6 @@ fn print_results(
                 t = start_time.elapsed().as_secs_f64()
             ),
         );
-    }
-
-    let test_run = TestRun::from_file(output_path)?;
-    if !quiet {
         print_status(tone, "Report", output_path.to_string_lossy());
         if let Some(log_file) = log_file {
             print_status(tone, "Log", log_file.normalized_display());
@@ -256,36 +268,45 @@ fn print_results(
     // older than the progress messages, and could leave some out if a run is cut short. Two
     // test cases can share a full name, so each report skips one case with that name.
     let mut reported = live.finished;
-    print_test_cases(test_run.test_cases.iter().filter(|tc| {
+    let unreported = test_run.test_cases.iter().filter(|tc| {
         if let Some(count) = reported.get_mut(&tc.full_name)
             && *count > 0
         {
             *count -= 1;
             return false;
         }
-        shows(arguments.show_results, tc.result)
-    }));
+        true
+    });
+    let unreported: Vec<_> = unreported.collect();
+
+    let show_results = arguments.show_results;
+    let mut out = String::new();
+    write_section(&mut out, |out| {
+        write_test_cases(show_results, &unreported, out)
+    });
+    write_section(&mut out, |out| {
+        for failure in &test_run.suite_failures {
+            write_suite_failure(show_results, failure, out);
+        }
+    });
+    if arguments.show_categories {
+        write_section(&mut out, |out| write_categories(&test_run.test_cases, out));
+    }
+    if arguments.show_assemblies {
+        write_section(&mut out, |out| write_assemblies(&test_run.test_cases, out));
+    }
+    print!("{out}");
 
     if !quiet {
         println!();
     }
-    let results = format!(
-        "{} total; {} passed; {} failed; {} inconclusive; {} skipped; {} asserts; finished in {:.2}s",
-        test_run.stats.total,
-        test_run.stats.passed,
-        test_run.stats.failed,
-        test_run.stats.inconclusive,
-        test_run.stats.skipped,
-        test_run.stats.asserts,
-        test_run.stats.duration,
-    );
-
     println!(
-        "Result: {s}. {r}",
+        "Result: {s}. {counts}{classes} in {t:.2}s",
         s = result.tone(tone).bold(),
-        r = results,
+        counts = Counts::from(&test_run.stats),
+        classes = failed_classes(test_run.suite_failures.len()),
+        t = test_run.stats.duration,
     );
-    Ok(())
 }
 
 impl TestArguments {
@@ -390,64 +411,38 @@ impl TestArguments {
     }
 }
 
-/// Whether `--results` asks to show a test case with this result.
-fn shows(show_results: ShowResults, result: TestResult) -> bool {
-    match show_results {
-        ShowResults::All => true,
-        ShowResults::Errors => result != TestResult::Passed,
-        ShowResults::None => false,
+/// The end of the counts in the result line, for classes that failed outside their tests.
+fn failed_classes(count: usize) -> String {
+    match count {
+        0 => String::new(),
+        1 => ", 1 class failed".to_owned(),
+        _ => format!(", {count} classes failed"),
     }
 }
 
-/// A test case as ucom shows it: the result, the name and the duration, then the message that
-/// explains a result other than passed, indented.
-struct CaseLine<'a> {
-    result: TestResult,
-    name: &'a str,
-    /// In seconds.
-    duration: f64,
-    /// Trimmed; empty if there is none.
-    message: &'a str,
-}
-
-impl Display for CaseLine<'_> {
-    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        let (name_tone, tone) = if self.result == TestResult::Passed {
-            (Tone::Plain, Tone::Success)
-        } else {
-            (Tone::Error, Tone::Error)
-        };
-        write!(
-            f,
-            "{s}: {n}; finished in {t:.2}s",
-            s = self.result.as_ref().tone(tone).bold(),
-            n = self.name.tone(name_tone),
-            t = self.duration,
-        )?;
-        for line in self.message.lines() {
-            write!(f, "\n{INDENT}{line}")?;
-        }
-        Ok(())
+/// Adds what `write` writes to `out`, after a blank line; nothing if it writes nothing.
+fn write_section(out: &mut String, write: impl FnOnce(&mut String)) {
+    let start = out.len();
+    write(out);
+    if out.len() > start {
+        out.insert(start, '\n');
     }
 }
 
-fn print_test_cases<'a>(test_cases: impl Iterator<Item = &'a TestCase>) {
-    let mut test_cases = test_cases.peekable();
-    if test_cases.peek().is_some() {
-        println!();
-    }
-
+/// Writes the results of `test_cases` that `show_results` asks for.
+fn write_test_cases(show_results: ShowResults, test_cases: &[&TestCase], out: &mut String) {
+    let mut printer = ResultPrinter::new(show_results);
+    printer.align_for(test_cases.iter().map(|tc| tc.full_name.as_str()));
     for test_case in test_cases {
-        println!(
-            "{}",
-            CaseLine {
-                result: test_case.result,
-                name: &test_case.full_name,
-                duration: test_case.duration,
-                message: result_message(test_case),
-            }
-        );
+        let case = Case {
+            result: test_case.result,
+            name: &test_case.full_name,
+            duration: test_case.duration,
+            message: result_message(test_case),
+        };
+        printer.add(&case, out);
     }
+    printer.finish_class(out);
 }
 
 /// The message that explains a result other than passed: the failure message, or why the

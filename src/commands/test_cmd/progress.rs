@@ -5,9 +5,8 @@ use std::collections::HashMap;
 use std::fmt::{Display, Write};
 
 use serde::Deserialize;
-use serde::de::IgnoredAny;
 
-use super::{CaseLine, shows};
+use super::report::{Case, ResultPrinter};
 use crate::cli_test::ShowResults;
 use crate::nunit::TestResult;
 use crate::utils::native_progress::{NativeProgressBar, NativeProgressState};
@@ -18,11 +17,11 @@ use crate::utils::status_line::{StatusLine, print_line};
 const UTP_PREFIX: &str = "##utp:";
 
 /// Shows the progress of a test run while Unity writes its log: a status line with the count
-/// and the running test, the terminal's progress indicator, and each finished test that
-/// `--results` asks for.
+/// and the running test, the terminal's progress indicator, and the results that `--results` asks
+/// for.
 pub struct TestProgress {
     platform: String,
-    show_results: ShowResults,
+    printer: ResultPrinter,
     /// The test plan lists every test, also those a filter leaves out, so the count is only
     /// a total without filters.
     filtered: bool,
@@ -42,7 +41,7 @@ pub struct LiveReport {
     /// How often each test was reported as finished, whether printed or not, by full name.
     /// Two test cases can share a full name.
     pub finished: HashMap<String, usize>,
-    /// Whether any test was printed.
+    /// Whether any result was printed.
     pub printed_any: bool,
 }
 
@@ -57,7 +56,7 @@ impl TestProgress {
     ) -> Self {
         Self {
             platform: platform.to_string(),
-            show_results,
+            printer: ResultPrinter::new(show_results),
             filtered,
             planned: None,
             finished: 0,
@@ -70,36 +69,59 @@ impl TestProgress {
         }
     }
 
-    /// Stops showing progress, and returns what was reported.
-    pub fn finish(self) -> LiveReport {
+    /// Stops showing progress, and returns what was reported. A run that did not complete gets no
+    /// totals for its last class, some of whose tests may not have run.
+    pub fn finish(mut self, completed: bool) -> LiveReport {
+        let mut printed = String::new();
+        if completed {
+            self.printer.finish_class(&mut printed);
+        }
+        self.print(&printed);
         LiveReport {
             finished: self.reported,
             printed_any: self.printed_any,
         }
     }
 
-    /// Counts `event`, and adds a finished test that `--results` asks for to `printed`.
+    /// Counts `event`, and adds the results that `--results` asks for to `printed`.
     fn handle(&mut self, event: Event, printed: &mut String) {
         match event {
-            Event::Plan { tests } => self.planned = Some(tests),
-            Event::Started { name } => self.running = Some(name),
+            Event::Plan { tests } => {
+                // With a filter, the plan also lists classes that do not run.
+                if !self.filtered {
+                    self.printer.align_for(tests.iter().map(String::as_str));
+                }
+                self.planned = Some(tests.len());
+            }
+            Event::Started { name } => {
+                self.printer.start(&name, printed);
+                self.running = Some(name);
+            }
             Event::Finished(test) => {
                 self.finished += 1;
                 if test.result == TestResult::Failed {
                     self.failed += 1;
                 }
                 self.running = None;
-                if shows(self.show_results, test.result) {
-                    let line = CaseLine {
-                        result: test.result,
-                        name: &test.name,
-                        duration: test.duration,
-                        message: test.message.trim(),
-                    };
-                    let _ = writeln!(printed, "{line}");
-                }
+                let case = Case {
+                    result: test.result,
+                    name: &test.name,
+                    duration: test.duration,
+                    message: &test.message,
+                };
+                self.printer.add(&case, printed);
                 *self.reported.entry(test.name).or_default() += 1;
             }
+        }
+    }
+
+    /// Prints the lines in `printed`, if any.
+    fn print(&mut self, printed: &str) {
+        if !printed.is_empty() {
+            // A blank line before the first result, as after the run.
+            let blank = if self.printed_any { "" } else { "\n" };
+            print_line(format_args!("{blank}{}", printed.trim_end_matches('\n')));
+            self.printed_any = true;
         }
     }
 
@@ -139,12 +161,7 @@ impl LogSink for TestProgress {
             self.handle(event, &mut printed);
             changed = true;
         }
-        if !printed.is_empty() {
-            // A blank line before the first test, as after the run.
-            let blank = if self.printed_any { "" } else { "\n" };
-            print_line(format_args!("{blank}{}", printed.trim_end_matches('\n')));
-            self.printed_any = true;
-        }
+        self.print(&printed);
         if changed {
             self.status.update(self.status_message());
             if let Some(p) = self.percent() {
@@ -160,8 +177,13 @@ impl LogSink for TestProgress {
 
 #[derive(Debug, PartialEq)]
 enum Event {
-    Plan { tests: usize },
-    Started { name: String },
+    /// The full names of the tests.
+    Plan {
+        tests: Vec<String>,
+    },
+    Started {
+        name: String,
+    },
     Finished(FinishedTest),
 }
 
@@ -187,8 +209,7 @@ struct Message {
     duration: Option<u64>,
     #[serde(rename = "durationMicroseconds")]
     duration_microseconds: Option<u64>,
-    /// Only counted, so the names are not kept.
-    tests: Option<Vec<IgnoredAny>>,
+    tests: Option<Vec<String>>,
 }
 
 /// Reads a log line. Returns `None` for lines that are not a message ucom uses.
@@ -197,7 +218,7 @@ fn parse_line(line: &str) -> Option<Event> {
     let msg: Message = serde_json::from_str(json).ok()?;
     match (msg.kind.as_str(), msg.phase.as_deref()) {
         ("TestPlan", _) => Some(Event::Plan {
-            tests: msg.tests.map_or(0, |t| t.len()),
+            tests: msg.tests.unwrap_or_default(),
         }),
         ("TestStatus", Some("Begin")) => Some(Event::Started { name: msg.name? }),
         ("TestStatus", Some("End")) => {
@@ -235,7 +256,12 @@ mod tests {
     #[test]
     fn reads_the_test_plan() {
         let line = r#"##utp:{"type":"TestPlan","time":1,"version":2,"phase":"Immediate","processId":1,"tests":["A.One","A.Two"]}"#;
-        assert_eq!(parse_line(line), Some(Event::Plan { tests: 2 }));
+        assert_eq!(
+            parse_line(line),
+            Some(Event::Plan {
+                tests: vec!["A.One".into(), "A.Two".into()]
+            })
+        );
     }
 
     #[test]
@@ -290,13 +316,14 @@ mod tests {
         p.text("##utp:{\"type\":\"TestStatus\",\"phase\":\"End\",\"name\":\"A\",\"state\":4}\n");
         assert_eq!(p.status_message(), "EditMode tests: 1/2");
         assert_eq!(p.percent(), Some(50));
-        assert_eq!(p.finish().finished.get("A"), Some(&1));
+        assert_eq!(p.finish(true).finished.get("A"), Some(&1));
     }
 
     #[test]
     fn a_filtered_run_has_no_total() {
         let mut p = progress(true);
-        p.handle(Event::Plan { tests: 10 }, &mut String::new());
+        let tests = vec![String::new(); 10];
+        p.handle(Event::Plan { tests }, &mut String::new());
         p.handle(
             Event::Finished(FinishedTest {
                 name: "A".into(),

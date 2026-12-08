@@ -248,12 +248,14 @@ Available options: `Development`, `AllowDebugging`, `ConnectWithProfiler`, `Show
 --categories "Integration;UI"                      # Include categories
 --categories "!Slow"                               # Exclude category
 --tests "MyClass.MyTest"                           # Filter by name (regex supported)
---assemblies "MyTests.dll"                         # Filter by assembly
+--assemblies "MyTests"                             # Filter by assembly (without .dll)
 ```
 
 ### Flags
 
-- `--results <all|errors|none>` - Result detail level
+- `--results <classes|all|errors|none>` - Result detail: totals per test class and the tests that did not pass (default),
+  every test with its time, only the tests that did not pass, or only the result of the run
+- `--show-categories`, `--show-assemblies` - After the run, list the categories or assemblies of the tests in it
 - `--mode <batch|editor>` - `editor` runs with a window and graphics (dialogs can interrupt the run)
 - `-t, --target <PLATFORM>` - Override build target
 - `--profile <NAME|PATH>` - Run with a build profile instead (see [Build Profiles](#build-profiles))
