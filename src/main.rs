@@ -2,8 +2,8 @@ use crate::cli::{Cli, Command};
 use crate::cli_editor::{EditorArguments, EditorCommand};
 use crate::cli_list::ListArguments;
 use crate::commands::{
-    add_to_project, build_project, find_project_updates, install, list_versions, manage_cache,
-    new_project, open_project, project_info, run_tests, run_unity,
+    add_to_project, build_project, find_project_updates, install, list_project_templates,
+    list_versions, manage_cache, new_project, open_project, project_info, run_tests, run_unity,
 };
 use crate::style_definitions::{Styled, Tone};
 use crate::unity::release_api::UpdatePolicy;
@@ -187,6 +187,10 @@ fn run(cli: Cli) -> anyhow::Result<()> {
             command: EditorCommand::Install(arguments),
         }) => install(&arguments, UpdatePolicy::Incremental)
             .context("Cannot install the Unity version"),
+
+        Command::Editor(EditorArguments {
+            command: EditorCommand::Templates(arguments),
+        }) => list_project_templates(&arguments).context("Cannot list the project templates"),
 
         Command::Info(arguments) => project_info(&arguments).context("Cannot show project info"),
 

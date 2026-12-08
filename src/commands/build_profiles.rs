@@ -5,12 +5,11 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use anyhow::{anyhow, bail};
+use anyhow::{Context, anyhow, bail};
 
 use crate::cli::Verbosity;
 use crate::cli_build::InjectAction;
-use crate::commands::build_cmd::inject_build_script;
-use crate::commands::build_cmd::{BuildIn, LogView, unity_failure};
+use crate::commands::build_cmd::{inject_build_script, run_batch};
 use crate::commands::builder_script::ensure_builder_usable;
 use crate::commands::project_setup::ProjectSetup;
 use crate::commands::unity_command_builder::{UnityCommandBuilder, print_command_if_verbose};
@@ -19,11 +18,11 @@ use crate::unity::active_build_settings::ActiveBuildSettings;
 use crate::unity::build_profile::{BuildProfile, find_build_profiles, resolve_build_profile};
 use crate::unity::find_unity_editor_process;
 use crate::unity::{ProjectPath, Version};
+use crate::utils::fail_unless_dry_run;
 use crate::utils::path_ext::PlatformConsistentPathExt;
-use crate::utils::spawn_cmd::{CommandError, build_command_line, wait_with_log};
+use crate::utils::spawn_cmd::build_command_line;
 use crate::utils::status_line::print_status;
 use crate::utils::warn_non_fatal;
-use crate::utils::{fail_unless_dry_run, remove_old_log_file};
 
 /// The method of the builder script (`UnityBuilder.cs`) that deactivates the active build profile.
 const DEACTIVATE_FUNCTION: &str = "Ucom.UnityBuilder.DeactivateBuildProfile";
@@ -249,22 +248,12 @@ pub(super) fn deactivate(
         );
     }
     let log = deactivate_log_path(project);
-    remove_old_log_file(&log)?;
-
-    let mut view = LogView::new(verbosity, BuildIn::Batch);
-    let ran = wait_with_log(command, &log, &mut view);
-    let summary = view.finish();
-    match ran {
-        Ok(()) => {}
-        Err(e @ CommandError::Cancelled) => return Err(e.into()),
-        Err(e) => {
-            let cause = unity_failure(&log, summary.as_ref(), || e.into());
-            return Err(cause.context(format!(
-                "Could not deactivate the build profile {active}; see {}",
-                log.normalized_display()
-            )));
-        }
-    }
+    run_batch(command, &log, verbosity).with_context(|| {
+        format!(
+            "Could not deactivate the build profile {active}; see {}",
+            log.normalized_display()
+        )
+    })?;
 
     match ActiveBuildSettings::read(project) {
         Ok(Some(settings)) if settings.build_profile.is_some() => bail!(

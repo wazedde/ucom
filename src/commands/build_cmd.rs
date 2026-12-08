@@ -13,6 +13,7 @@ use std::time::Instant;
 use anyhow::{Context, anyhow};
 use uuid::Uuid;
 
+use crate::cli::Verbosity;
 use crate::cli_build::{BuildArguments, BuildMode, InjectAction};
 use crate::commands::builder_script::{ensure_builder_installed, ensure_builder_usable};
 use crate::commands::project_setup::ProjectSetup;
@@ -26,6 +27,7 @@ use crate::utils::cancel;
 use crate::utils::path_ext::PlatformConsistentPathExt;
 use crate::utils::spawn_cmd::{
     CommandError, OnCancel, UnityProcess, build_command_line, follow_log_while, from_start,
+    wait_with_log,
 };
 use crate::utils::status_line::print_status;
 use crate::utils::{fail_unless_dry_run, warn_non_fatal};
@@ -39,10 +41,23 @@ use editor::build_via_editor;
 use plan::BuildPlan;
 
 // Shared with the other commands that start Unity.
-pub(super) use build_log::unity_failure;
-pub(super) use progress::{BuildIn, LogView};
+use build_log::unity_failure;
+use progress::{BuildIn, LogView};
 use result::{BuildResult, PollIntervals, Waited, report_build_result, wait_for_result};
 pub(super) use script::inject_build_script;
+
+/// Runs a Unity command in batch mode, and waits for it while showing progress from `log`, the log
+/// it writes. If Unity fails, the error lists the errors in the log.
+pub(super) fn run_batch(command: Command, log: &Path, verbosity: Verbosity) -> anyhow::Result<()> {
+    remove_old_log_file(log)?;
+    let mut view = LogView::new(verbosity, BuildIn::Batch);
+    let ran = wait_with_log(command, log, &mut view);
+    let summary = view.finish();
+    ran.map_err(|e| match e {
+        CommandError::Cancelled => e.into(),
+        e => unity_failure(log, summary.as_ref(), || e.into()),
+    })
+}
 
 /// Runs the build command.
 pub fn build_project(arguments: &BuildArguments) -> anyhow::Result<()> {

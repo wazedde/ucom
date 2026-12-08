@@ -15,25 +15,39 @@ pub struct NewArguments {
     #[arg(short = 'u', long = "unity", value_name = "VERSION", required = true)]
     pub version_pattern: VersionPattern,
 
-    /// Path and name for the new project directory. This directory must not exist yet. Required.
+    /// Path and name for the new project directory. This directory must not exist yet. Required,
+    /// except to list templates.
     #[arg(
-        required = true,
+        required_unless_present = "template",
         value_name = "DIRECTORY",
         value_hint = clap::ValueHint::DirPath
     )]
-    pub project_dir: PathBuf,
+    pub project_dir: Option<PathBuf>,
 
     /// Set the initial active build target for the new project (e.g., win64, android).
     #[arg(short = 't', long, value_name = "NAME", ignore_case = true)]
     pub target: Option<Platform>,
 
-    /// Add a template file to the new project, as 'ucom add' does. Repeat it for more files
+    /// Create the project from a Unity project template (e.g., 'universal-3d'). Without it, the
+    /// project is empty. Needs Unity 6 or newer. Without a value, lists the templates and creates
+    /// nothing, as 'ucom editor templates' does.
+    ///
+    /// The name of a template that comes with the Unity version, as 'ucom editor templates' lists
+    /// them, or the path of a template archive ('.tgz') or folder. A folder in the current
+    /// directory needs './' in front of its name.
+    ///
+    /// With '--add builder', Unity first creates the project in batch mode, then starts again
+    /// to open it; arguments after '--' are only for the first run.
+    #[arg(long, value_name = "NAME|PATH", num_args = 0..=1)]
+    pub template: Option<Option<String>>,
+
+    /// Add a file to the new project, as 'ucom add' does. Repeat it for more files
     /// (e.g., '--add builder --add gitignore').
     ///
     /// Git setup adds 'gitignore' (and 'gitattributes' with
     /// --lfs) without this option. With Git, 'gitattributes' needs --lfs.
-    #[arg(long = "add", value_name = "TEMPLATE", value_enum, ignore_case = true)]
-    pub templates: Vec<UnityTemplateFile>,
+    #[arg(long = "add", value_name = "FILE", value_enum, ignore_case = true)]
+    pub files: Vec<UnityTemplateFile>,
 
     /// Initialize a Git repository, configure Git LFS, and add a Unity-specific '.gitattributes' file.
     #[arg(long = "lfs")]

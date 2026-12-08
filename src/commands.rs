@@ -7,6 +7,7 @@ pub use list_cmd::list_versions;
 pub use new_cmd::new_project;
 pub use open_cmd::open_project;
 pub use run_cmd::run_unity;
+pub use templates_cmd::list_project_templates;
 pub use test_cmd::run_tests;
 pub use updates_cmd::find_project_updates;
 
@@ -19,6 +20,7 @@ mod list_cmd;
 mod new_cmd;
 mod open_cmd;
 mod run_cmd;
+mod templates_cmd;
 mod test_cmd;
 mod updates_cmd;
 

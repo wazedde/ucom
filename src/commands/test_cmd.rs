@@ -1,5 +1,4 @@
 use crate::cli::Verbosity;
-use crate::commands::unity_command_builder::print_command_if_verbose;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -16,7 +15,9 @@ use crate::commands::build_profiles::{
     profile_suffix, requested_profile,
 };
 use crate::commands::project_setup::ProjectSetup;
-use crate::commands::unity_command_builder::UnityCommandBuilder;
+use crate::commands::unity_command_builder::{
+    UnityCommandBuilder, log_file_to_read, print_command_if_verbose, unity_flag,
+};
 use crate::nunit::{TestCase, TestRun};
 use crate::style_definitions::{Styled, Tone};
 use crate::unity::ProjectPath;
@@ -310,30 +311,16 @@ fn print_results(
 }
 
 impl TestArguments {
-    /// The position of `flag` in the extra Unity arguments, if they hold it.
-    fn unity_flag(&self, flag: &str) -> Option<usize> {
-        self.args
-            .as_deref()?
-            .iter()
-            .position(|a| a.eq_ignore_ascii_case(flag))
-    }
-
-    /// The value after `flag` in the extra Unity arguments. `None` if the flag is missing or has
-    /// no value: it is last, or followed by another flag (or `-`, Unity's name for stdout).
-    fn unity_arg(&self, flag: &str) -> Option<&str> {
-        let i = self.unity_flag(flag)?;
-        let value = self.args.as_deref()?.get(i + 1)?;
-        (!value.starts_with('-')).then_some(value.as_str())
+    /// The extra Unity arguments.
+    fn unity_args(&self) -> &[String] {
+        self.args.as_deref().unwrap_or_default()
     }
 
     /// The log file ucom reads for the progress: [`TEST_LOG`], or the file the extra Unity
     /// arguments name with `-logFile`. `None` if their `-logFile` names no file, as `-logFile -`
     /// does to send the log to stdout.
     fn log_file(&self, project: &ProjectPath) -> Option<PathBuf> {
-        if self.unity_flag("-logFile").is_none() {
-            return Some(project.join(TEST_LOG));
-        }
-        self.unity_arg("-logFile").map(PathBuf::from)
+        log_file_to_read(self.unity_args(), project.join(TEST_LOG))
     }
 
     /// Whether a filter limits the tests that run.
@@ -348,7 +335,7 @@ impl TestArguments {
                 "-testSettingsFile",
             ]
             .iter()
-            .any(|flag| self.unity_flag(flag).is_some())
+            .any(|flag| unity_flag(self.unity_args(), flag).is_some())
     }
 
     /// The platform Unity runs the tests with, without a build profile.
@@ -398,7 +385,7 @@ impl TestArguments {
         builder = builder.add_arg("-testResults").add_arg(output_dir);
 
         // A `-logFile` among the extra arguments is the user's choice.
-        if self.unity_flag("-logFile").is_none() {
+        if unity_flag(self.unity_args(), "-logFile").is_none() {
             builder = builder.with_log_file(project.join(TEST_LOG));
         }
 

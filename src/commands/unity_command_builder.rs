@@ -159,6 +159,28 @@ impl UnityCommandBuilder {
     }
 }
 
+/// The position of `flag` in Unity arguments from the command line, if they hold it.
+pub fn unity_flag(args: &[String], flag: &str) -> Option<usize> {
+    args.iter().position(|a| a.eq_ignore_ascii_case(flag))
+}
+
+/// The value after `flag` in Unity arguments from the command line. `None` if the flag is missing
+/// or has no value: it is last, or followed by another flag (or `-`, Unity's name for stdout).
+fn unity_arg<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
+    let value = args.get(unity_flag(args, flag)? + 1)?;
+    (!value.starts_with('-')).then_some(value.as_str())
+}
+
+/// The log file ucom reads: the file that the Unity arguments from the command line name with
+/// `-logFile`, or `default` without that flag. `None` if their `-logFile` names no file, as
+/// `-logFile -` does to send the log to stdout.
+pub fn log_file_to_read(args: &[String], default: PathBuf) -> Option<PathBuf> {
+    if unity_flag(args, "-logFile").is_none() {
+        return Some(default);
+    }
+    unity_arg(args, "-logFile").map(PathBuf::from)
+}
+
 /// Prints the command line of a Unity command with `--verbose`.
 pub fn print_command_if_verbose(cmd: &Command, verbosity: Verbosity) {
     if verbosity.is_verbose() {

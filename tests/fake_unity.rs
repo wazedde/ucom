@@ -115,6 +115,14 @@ const TESTS: &[(&str, fn())] = &[
         "open_with_a_profile_or_a_leftover_profile",
         open_with_a_profile_or_a_leftover_profile,
     ),
+    (
+        "new_passes_the_template_to_unity",
+        new_passes_the_template_to_unity,
+    ),
+    (
+        "new_adds_the_builder_after_unity_created_the_project",
+        new_adds_the_builder_after_unity_created_the_project,
+    ),
     #[cfg(unix)]
     (
         "the_first_editor_can_be_installed",
@@ -774,6 +782,131 @@ fn test_run_with_the_log_on_stdout_shows_the_log() {
     assert!(!env.project().join("Logs/ucom-tests.log").exists());
 }
 
+fn new_passes_the_template_to_unity() {
+    let env = TestEnv::new("new-template");
+    env.install_fake_editor();
+    let archive = env.add_project_template();
+    let game = env.path_arg("Game");
+    let new = |extra: &[&str]| env.new_project(&game, "create", extra);
+
+    let output = env.ucom(&["editor", "templates"]).output().unwrap();
+    assert_success(&output);
+    assert_contains(&stdout(&output), "universal-3d");
+    assert_contains(&stdout(&output), "com.unity.template.urp-blank 17.2.6");
+
+    // Without a value, --template lists the same, with or without a directory.
+    let list = stdout(&output);
+    let output = env
+        .ucom(&["new", "-u", UNITY_VERSION, "--template"])
+        .output()
+        .unwrap();
+    assert_success(&output);
+    assert_eq!(stdout(&output), list);
+    let output = new(&["--template"]);
+    assert_success(&output);
+    assert_eq!(stdout(&output), list);
+    assert!(!Path::new(&game).exists());
+
+    // Anything else needs the directory.
+    for args in [&["--template", "universal-3d"][..], &[]] {
+        let output = env
+            .ucom(&["new", "-u", UNITY_VERSION])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(!output.status.success(), "{}", describe(&output));
+        assert_contains(&stderr(&output).to_lowercase(), "directory");
+    }
+
+    // Nothing is created for a template that does not exist.
+    for template in ["nothere", "./nothere.tgz"] {
+        let output = new(&["--template", template]);
+        assert_eq!(output.status.code(), Some(1), "{}", describe(&output));
+        assert_contains(&stderr(&output), "nothere");
+        assert!(!Path::new(&game).exists(), "{template}");
+    }
+    let output = new(&["--template", "nothere"]);
+    assert_contains(&stderr(&output), "Available: universal-3d");
+    let output = env
+        .ucom(&["new", "-u", UNITY_VERSION, "--template", "MyGame"])
+        .output()
+        .unwrap();
+    assert_contains(&stderr(&output), "'MyGame' is the --template value");
+
+    let output = new(&["--template", "universal-3d", "--wait"]);
+    assert_success(&output);
+    let runs = env.unity_runs();
+    assert_eq!(runs.len(), 1, "{runs:?}");
+    assert_contains(
+        &runs[0],
+        &format!("-cloneFromTemplate {}", archive.display()),
+    );
+    assert!(!runs[0].contains("-batchmode"), "{runs:?}");
+}
+
+fn new_adds_the_builder_after_unity_created_the_project() {
+    let env = TestEnv::new("new-template-builder");
+    env.install_fake_editor();
+    env.add_project_template();
+    let new = |name: &str, mode: &str, extra: &[&str]| {
+        let mut args = vec!["--template", "universal-3d", "--add", "builder", "--wait"];
+        args.extend(extra);
+        env.new_project(&env.path_arg(name), mode, &args)
+    };
+    let has_builder = |name: &str| {
+        env.root
+            .join(name)
+            .join("Assets/Plugins/Ucom/Editor/UnityBuilder.cs")
+            .exists()
+    };
+
+    // A dry run shows both Unity runs.
+    let output = new("DryRun", "create", &["-n"]);
+    assert_success(&output);
+    assert_contains(&stdout(&output), "-batchmode -quit -createProject");
+    assert_contains(&stdout(&output), "-projectPath");
+    assert!(env.unity_runs().is_empty());
+
+    assert_success(&new("Opened", "create", &["--", "-extra"]));
+    assert!(has_builder("Opened"));
+    let runs = env.unity_runs();
+    assert_eq!(runs.len(), 2, "{runs:?}");
+    assert_contains(&runs[0], "-batchmode -quit -createProject");
+    assert!(runs[1].contains("-projectPath") && !runs[1].contains("-batchmode"));
+    // The extra arguments are for creating the project.
+    assert!(runs[0].contains("-extra") && !runs[1].contains("-extra"));
+
+    assert_success(&new("Quit", "create", &["--quit"]));
+    assert!(has_builder("Quit"));
+    assert_eq!(env.unity_runs().len(), 3);
+
+    // If Unity fails, the script is not added and the editor does not open.
+    let output = new("Failed", "create-failed", &[]);
+    assert_eq!(output.status.code(), Some(1), "{}", describe(&output));
+    assert_contains(&stderr(&output), "could not create the project");
+    assert!(!has_builder("Failed"));
+    assert_eq!(env.unity_runs().len(), 4);
+
+    // A log from an earlier run does not explain the failure, and the directory must go.
+    let log = env.path_arg("old.log");
+    fs::write(&log, "Assets/A.cs(1,2): error CS0103: old\n").unwrap();
+    let output = new("OldLog", "create-failed", &["--", "-logFile", &log]);
+    assert_eq!(output.status.code(), Some(1), "{}", describe(&output));
+    assert!(
+        !describe(&output).contains("CS0103"),
+        "{}",
+        describe(&output)
+    );
+    assert_contains(&stderr(&output), "before trying again");
+
+    // With the log on stdout, it is shown.
+    let output = new("Stdout", "create", &["--quit", "--", "-logFile", "-"]);
+    assert_success(&output);
+    assert_contains(&stdout(&output), "fake unity log");
+    let runs = env.unity_runs();
+    assert!(!runs.last().unwrap().contains("ucom-new.log"), "{runs:?}");
+}
+
 #[cfg(unix)]
 mod unix {
     use super::*;
@@ -989,6 +1122,33 @@ impl TestEnv {
         ] {
             fs::create_dir_all(editor_dir.join("PlaybackEngines").join(engine)).unwrap();
         }
+    }
+
+    /// Adds the template Universal 3D to the fake editor, and returns its archive.
+    fn add_project_template(&self) -> PathBuf {
+        let dir = self
+            .root
+            .join("Editors")
+            .join(UNITY_VERSION)
+            .join("Editor/Data/Resources/PackageManager/ProjectTemplates");
+        fs::create_dir_all(&dir).unwrap();
+        let archive = dir.join("com.unity.template.urp-blank-17.2.6.tgz");
+        fs::write(&archive, "").unwrap();
+        archive
+    }
+
+    /// Runs `ucom new` without Git for the project `dir`, with the fake Unity in `mode`.
+    fn new_project(&self, dir: &str, mode: &str, extra: &[&str]) -> Output {
+        let mut args = vec!["new", dir, "-u", UNITY_VERSION, "--no-git"];
+        args.extend(extra);
+        self.ucom(&args).env(FAKE_MODE, mode).output().unwrap()
+    }
+
+    /// The arguments of each run of the fake Unity in a `create` mode.
+    fn unity_runs(&self) -> Vec<String> {
+        fs::read_to_string(self.root.join("create-args.txt"))
+            .map(|text| text.lines().map(ToOwned::to_owned).collect())
+            .unwrap_or_default()
     }
 
     /// Adds the development build profile of `test-projects/unity6` at [`PROFILE_PATH`].
@@ -1284,6 +1444,9 @@ mod fake {
     /// - `editor-silent`: an open editor that never answers.
     /// - `open`: an editor opened with `ucom open`: writes its arguments to `open-args.txt` in the
     ///   test folder, and exits.
+    /// - `create`: started by `ucom new`: adds its arguments as a line to `create-args.txt` in the
+    ///   test folder, replaces `Assets` if it creates a project from a template, and exits.
+    /// - `create-failed`: like `create`, but exits with 1, leaving an empty project directory.
     /// - `tests`: a test run with one failed, one skipped and one passed test. Writes the test
     ///   progress messages to the log and the results to `-testResults`, and exits with 2.
     /// - `tests-crash`: like `tests`, but exits with 1 after the last test, without results.
@@ -1388,6 +1551,32 @@ mod fake {
                 // An editor that is opened and closed again; the test reads its arguments.
                 let dir = env::var("UCOM_FAKE_DIR").expect("no UCOM_FAKE_DIR");
                 fs::write(Path::new(&dir).join("open-args.txt"), args.join(" ")).unwrap();
+                ExitCode::SUCCESS
+            }
+            "create" | "create-failed" => {
+                let dir = env::var("UCOM_FAKE_DIR").expect("no UCOM_FAKE_DIR");
+                let mut runs = fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(Path::new(&dir).join("create-args.txt"))
+                    .unwrap();
+                writeln!(runs, "{}", args[1..].join(" ")).unwrap();
+                if arg_after("-logFile").as_deref() == Some("-") {
+                    println!("fake unity log");
+                }
+                let project = arg_after("-createProject");
+                if let Some(project) = &project {
+                    fs::create_dir_all(project).unwrap();
+                }
+                if mode == "create-failed" {
+                    return ExitCode::FAILURE;
+                }
+                if arg_after("-cloneFromTemplate").is_some() {
+                    let project = project.expect("no -createProject");
+                    let assets = Path::new(&project).join("Assets");
+                    let _ = fs::remove_dir_all(&assets);
+                    fs::create_dir_all(assets.join("Scenes")).unwrap();
+                }
                 ExitCode::SUCCESS
             }
             "tests" | "tests-crash" | "tests-exit" | "tests-tear-down" | "tests-silent" => {

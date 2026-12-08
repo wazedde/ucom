@@ -91,7 +91,7 @@ pub(super) fn list_errors(
 
 /// Returns the error for a Unity run that failed: the error lines of its log, leaving out those
 /// printed while it ran (`summary`), or `fallback` if the log has none.
-pub(in crate::commands) fn unity_failure(
+pub(super) fn unity_failure(
     log_file: &Path,
     summary: Option<&BuildSummary>,
     fallback: impl FnOnce() -> anyhow::Error,

@@ -36,6 +36,8 @@ cargo build --release
 
 ```bash
 ucom new ~/Projects/MyGame -u 2022.3               # Create new project
+ucom new MyGame -u 6000.6 --template universal-3d  # Create from a Unity project template
+ucom new -u 6000.6 --template                      # List the templates that come with a Unity version (also: editor templates)
 ucom open                                          # Open current project
 ucom open -t ios                                   # Open with iOS target
 ucom open --profile "iOS Release"                  # Open with a build profile active (Unity 6)
@@ -350,6 +352,7 @@ Most commands have short aliases:
 
 - macOS and Windows only
 - Unity must be in default location or set via `UCOM_EDITOR_DIR`
+- Project templates (`new --template`, `editor templates`) require Unity 6 or newer
 - Git required for `ucom new` with version control
 - iOS builds export Xcode project but don't compile it
 - Editor IPC builds require `UnityBuilder.cs` in project
