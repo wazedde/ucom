@@ -802,7 +802,8 @@ fn new_passes_the_template_to_unity() {
     let output = env.ucom(&["editor", "templates"]).output().unwrap();
     assert_success(&output);
     assert_contains(&stdout(&output), "universal-3d");
-    assert_contains(&stdout(&output), "com.unity.template.urp-blank 17.2.6");
+    assert_contains(&stdout(&output), "  - universal-3d  6000.0\n");
+    assert!(!stdout(&output).contains("- universal-3d\n"));
 
     // Without a value, --template lists the same, with or without a directory.
     let list = stdout(&output);
@@ -827,6 +828,29 @@ fn new_passes_the_template_to_unity() {
         assert!(!output.status.success(), "{}", describe(&output));
         assert_contains(&stderr(&output).to_lowercase(), "directory");
     }
+
+    // Other installed versions, without templates: a newer one, and an older one of the series.
+    for version in ["6000.0.0f1", "7000.0.0a1"] {
+        let exe = env
+            .root
+            .join("Editors")
+            .join(version)
+            .join(EDITOR_EXE_SUB_PATH);
+        fs::create_dir_all(exe.parent().unwrap()).unwrap();
+        fs::write(exe, "").unwrap();
+    }
+    let output = env.ucom(&["editor", "templates"]).output().unwrap();
+    assert_contains(&stdout(&output), "  - universal-3d  6000.0\n");
+    // The newer version has to download it.
+    assert_contains(
+        &stdout(&output),
+        "  - universal-3d  (not for 6000.0, which includes it)\n",
+    );
+    let output = env
+        .ucom(&["editor", "templates", "-u", "6000.0.1f1"])
+        .output()
+        .unwrap();
+    assert_eq!(stdout(&output), list);
 
     // Nothing is created for a template that does not exist.
     for template in ["nothere", "./nothere.tgz"] {
@@ -947,7 +971,7 @@ mod unix {
 
         let output = env.ucom(&["editor", "templates"]).output().unwrap();
         assert_success(&output);
-        assert_contains(&stdout(&output), "com.unity.template.fps");
+        assert_contains(&stdout(&output), "  - fps\n");
 
         let output = env.ucom(&["cache", "list"]).output().unwrap();
         assert_success(&output);

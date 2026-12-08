@@ -24,16 +24,18 @@ pub enum EditorCommand {
     /// with -y).
     Install(InstallArguments),
 
-    /// List the project templates for an installed Unity version, for 'ucom new --template'.
+    /// List the project templates for 'ucom new --template'.
     ///
-    /// Shows those that come with the Unity version and those that ucom can download. Needs Unity 6 or newer.
+    /// Shows the templates that come with Unity, with the installed versions that have them, and
+    /// those that ucom can download. Looks at the newest installed version of each major.minor
+    /// release series. Needs Unity 6 or newer.
     Templates(TemplatesArguments),
 }
 
 #[derive(Args)]
 pub struct TemplatesArguments {
-    /// The Unity version whose templates to list, or a pattern (e.g., '6000.6') for the latest
-    /// installed version that matches it. Without it, the latest installed version.
+    /// Show only the templates for this Unity version, or for a pattern (e.g., '6000.6'): the newest
+    /// installed version that matches it of each major.minor release series.
     #[arg(short = 'u', long = "unity", value_name = "VERSION")]
     pub version_pattern: Option<VersionPattern>,
 }

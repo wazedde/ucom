@@ -37,7 +37,8 @@ cargo build --release
 ```bash
 ucom new ~/Projects/MyGame -u 2022.3               # Create new project
 ucom new MyGame -u 6000.6 --template universal-3d  # Create from a Unity project template
-ucom new -u 6000.6 --template                      # List the templates for a Unity version (also: editor templates)
+ucom new -u 6000.6 --template                      # List the templates for a Unity version
+ucom editor templates                              # List the templates for the newest of each installed Unity series
 ucom open                                          # Open current project
 ucom open -t ios                                   # Open with iOS target
 ucom open --profile "iOS Release"                  # Open with a build profile active (Unity 6)

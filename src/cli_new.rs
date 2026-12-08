@@ -29,8 +29,8 @@ pub struct NewArguments {
     pub target: Option<Platform>,
 
     /// Create the project from a Unity project template (e.g., 'universal-3d'). Without it, the
-    /// project is empty. Needs Unity 6 or newer. Without a value, lists the templates and creates
-    /// nothing, as 'ucom editor templates' does.
+    /// project is empty. Needs Unity 6 or newer. Without a value, lists the templates for the Unity
+    /// version and creates nothing.
     ///
     /// A name that 'ucom editor templates' lists, the full package name of another template in
     /// Unity's package registry (e.g., 'com.unity.template.vr'), or the path of a template archive

@@ -31,7 +31,7 @@ pub fn new_project(arguments: NewArguments) -> anyhow::Result<()> {
     if let Some(None) = arguments.template {
         // --template without a value only lists the templates.
         let version = Installations::latest_installed_version(Some(&arguments.version_pattern))?;
-        return print_project_templates(version);
+        return print_project_templates(&[version]);
     }
     let Some(project_dir) = &arguments.project_dir else {
         // Clap accepts this, since listing the templates needs no directory.

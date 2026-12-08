@@ -22,8 +22,10 @@ pub const PACKAGE_PREFIX: &str = "com.unity.template.";
 /// without [`PACKAGE_PREFIX`].
 const ALIASES: &[(&str, &str)] = &[
     ("universal-3d", "urp-blank"),
+    ("universal-3d", "3d-cross-platform"),
     ("universal-2d", "2d-cross-platform-2d"),
     ("hdrp", "hdrp-blank"),
+    ("hdrp", "3d-high-end"),
 ];
 
 /// The templates in Unity's package registry that can be given by their short name and are listed,
@@ -97,7 +99,8 @@ pub fn short_name(short_package: &str) -> &str {
 /// [`PACKAGE_PREFIX`].
 fn means(value: &str, short_package: &str) -> bool {
     let name = value.strip_prefix(PACKAGE_PREFIX).unwrap_or(value);
-    name == short_name(short_package) || name == short_package
+    // Packages with the same short name are the same template in different Unity versions.
+    short_name(name) == short_name(short_package)
 }
 
 /// A template in Unity's package registry.
@@ -115,14 +118,11 @@ impl DownloadableTemplate {
     }
 }
 
-/// The listed templates in Unity's package registry, sorted by name, without those that come with
-/// the editor (`bundled`).
-pub fn downloadable_templates(bundled: &[ProjectTemplate]) -> Vec<DownloadableTemplate> {
+/// The listed templates in Unity's package registry, sorted by name.
+pub fn downloadable_templates() -> impl Iterator<Item = DownloadableTemplate> {
     DOWNLOADABLE
         .iter()
         .map(|package| DownloadableTemplate(package))
-        .filter(|t| bundled.iter().all(|b| b.name() != t.name()))
-        .collect()
 }
 
 /// Where the template for a new project is.
@@ -153,10 +153,15 @@ impl TemplateSource {
     }
 }
 
+/// Whether ucom supports project templates in Unity `version`.
+pub fn supports_templates(version: Version) -> bool {
+    version.major >= MIN_TEMPLATE_VERSION
+}
+
 /// Returns an error if ucom does not support project templates in Unity `version`. An older Unity
 /// might ignore the template and create an empty project.
 fn ensure_templates_supported(version: Version) -> anyhow::Result<()> {
-    if version.major < MIN_TEMPLATE_VERSION {
+    if !supports_templates(version) {
         bail!(
             "Project templates require Unity {MIN_TEMPLATE_VERSION} or newer, not Unity {version}"
         );
@@ -211,7 +216,9 @@ pub fn resolve_project_template(value: &str, version: Version) -> anyhow::Result
         return TemplateDownload::find(&package, version).map(TemplateSource::Registry);
     }
 
-    let downloadable = downloadable_templates(&bundled);
+    let downloadable = downloadable_templates()
+        .filter(|t| bundled.iter().all(|b| b.name() != t.name()))
+        .collect_vec();
     let available = bundled
         .iter()
         .map(ProjectTemplate::name)
@@ -287,14 +294,24 @@ mod tests {
         assert_eq!(urp.name(), "universal-3d");
         assert!(means("universal-3d", urp.short_package()));
         assert!(means("urp-blank", urp.short_package()));
+        assert!(means("urp-blank", "3d-cross-platform"));
         assert!(means("com.unity.template.urp-blank", urp.short_package()));
         assert!(!means("3d", urp.short_package()));
 
-        for file in [
-            "com.unity.template.2d-cross-platform-2d-7.0.0.tgz",
-            "com.unity.template.universal-2d-1.1.4.tgz",
+        // Packages differ between Unity versions; the names do not.
+        for (file, name) in [
+            (
+                "com.unity.template.2d-cross-platform-2d-7.0.0.tgz",
+                "universal-2d",
+            ),
+            ("com.unity.template.universal-2d-1.1.4.tgz", "universal-2d"),
+            (
+                "com.unity.template.3d-cross-platform-17.0.14.tgz",
+                "universal-3d",
+            ),
+            ("com.unity.template.3d-high-end-17.0.7.tgz", "hdrp"),
         ] {
-            assert_eq!(template(file).unwrap().name(), "universal-2d");
+            assert_eq!(template(file).unwrap().name(), name);
         }
     }
 
@@ -329,15 +346,9 @@ mod tests {
     }
 
     #[test]
-    fn templates_that_come_with_the_editor_are_not_downloadable() {
-        let names = |bundled: &[ProjectTemplate]| -> Vec<String> {
-            let templates = downloadable_templates(bundled);
-            templates.iter().map(|t| t.name().to_owned()).collect()
-        };
-        assert!(names(&[]).is_sorted());
-        assert!(names(&[]).contains(&"universal-3d".to_owned()));
-        let urp = template("com.unity.template.urp-blank-17.2.6.tgz").unwrap();
-        assert!(!names(&[urp]).contains(&"universal-3d".to_owned()));
+    fn downloadable_templates_are_sorted_by_name() {
+        let names = downloadable_templates().map(|t| t.name().to_owned());
+        assert!(names.is_sorted());
     }
 
     #[test]
