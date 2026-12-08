@@ -17,7 +17,7 @@ use crate::utils::spawn_cmd::ensure_not_cancelled;
 use crate::utils::status_line::StatusLine;
 use crate::utils::write_atomic_with;
 
-const REGISTRY_URL: &str = "https://packages.unity.com";
+pub const REGISTRY_URL: &str = "https://packages.unity.com";
 
 /// How often a download is started in total. The registry regularly breaks off a download.
 const ATTEMPTS: u32 = 6;

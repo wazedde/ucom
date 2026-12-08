@@ -16,7 +16,7 @@ use crate::utils::path_ext::PlatformConsistentPathExt;
 const MIN_TEMPLATE_VERSION: Major = 6000;
 
 /// What the package name of every Unity template starts with.
-const PACKAGE_PREFIX: &str = "com.unity.template.";
+pub const PACKAGE_PREFIX: &str = "com.unity.template.";
 
 /// The names Unity Hub gives templates whose packages are called something else, with the package
 /// without [`PACKAGE_PREFIX`].
@@ -57,7 +57,7 @@ pub struct ProjectTemplate {
 impl ProjectTemplate {
     /// The template in the archive at `path`, whose file name is the package name and version.
     /// `None` if it is not a Unity template.
-    fn from_path(path: PathBuf) -> Option<Self> {
+    pub fn from_path(path: PathBuf) -> Option<Self> {
         let stem = path.file_name()?.to_str()?.strip_suffix(".tgz")?;
         // Package names have hyphens and digits too, as in `2d-cross-platform-2d-7.0.0`.
         let (dash, _) = stem
@@ -86,7 +86,7 @@ impl ProjectTemplate {
 
 /// The short name of a template, from its package without [`PACKAGE_PREFIX`]: the name Unity Hub uses
 /// if the package is called something else.
-fn short_name(short_package: &str) -> &str {
+pub fn short_name(short_package: &str) -> &str {
     ALIASES
         .iter()
         .find(|(_, package)| *package == short_package)

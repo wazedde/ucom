@@ -152,19 +152,24 @@ fn draw(label: &str, msg: &str) -> io::Result<()> {
 /// not display width.
 fn fit_message(label: &str, msg: &str, width: usize) -> String {
     let used = label.chars().count().max(LABEL_PADDING) + 1;
-    let room = width.saturating_sub(used + 1);
-    let len = msg.chars().count();
+    cut_middle(msg, width.saturating_sub(used + 1))
+}
+
+/// Cuts `text` to `room` characters by replacing its middle with `…`, so the start and the end stay
+/// visible.
+pub fn cut_middle(text: &str, room: usize) -> String {
+    let len = text.chars().count();
     if len <= room {
-        return msg.to_owned();
+        return text.to_owned();
     }
     let Some(keep) = room.checked_sub(1) else {
         return String::new();
     };
     let tail = keep / 2;
     let head = keep - tail;
-    let mut cut: String = msg.chars().take(head).collect();
+    let mut cut: String = text.chars().take(head).collect();
     cut.push('…');
-    cut.extend(msg.chars().skip(len - tail));
+    cut.extend(text.chars().skip(len - tail));
     cut
 }
 

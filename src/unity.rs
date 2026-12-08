@@ -16,6 +16,6 @@ pub mod release_api;
 pub mod release_api_data;
 pub mod releases;
 mod serialized_file;
-mod template_registry;
+pub mod template_registry;
 pub mod version;
 pub mod version_pattern;

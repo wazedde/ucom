@@ -74,6 +74,23 @@ impl std::fmt::Display for ReportedFailure {
 
 impl std::error::Error for ReportedFailure {}
 
+/// A size in bytes in a readable unit, such as `876 KB` or `76.0 MB`. A kilobyte is 1000 bytes, as
+/// Unity Hub and macOS count them.
+pub fn format_size(bytes: u64) -> String {
+    #[expect(clippy::cast_precision_loss, reason = "shown with one decimal")]
+    let size = bytes as f64;
+    // Up to where a smaller unit would round to 1000.
+    if bytes < 1000 {
+        format!("{bytes} B")
+    } else if size < 999.5e3 {
+        format!("{:.0} KB", size / 1e3)
+    } else if size < 999.95e6 {
+        format!("{:.1} MB", size / 1e6)
+    } else {
+        format!("{:.1} GB", size / 1e9)
+    }
+}
+
 /// Writes `contents` to `path` so that readers never observe a partially written file.
 ///
 /// The data is first written to a uniquely named sibling file ending in `.tmp`, which is
@@ -174,6 +191,22 @@ mod tests {
         fs::write(&log_path, "old log").unwrap();
         remove_old_log_file(&log_path).unwrap();
         assert!(!log_path.exists());
+    }
+
+    #[test]
+    fn sizes_are_in_a_readable_unit() {
+        for (bytes, text) in [
+            (0, "0 B"),
+            (999, "999 B"),
+            (1000, "1 KB"),
+            (876_249, "876 KB"),
+            (999_600, "1.0 MB"),
+            (76_010_303, "76.0 MB"),
+            (999_960_000, "1.0 GB"),
+            (4_971_860_956, "5.0 GB"),
+        ] {
+            assert_eq!(format_size(bytes), text);
+        }
     }
 
     #[test]

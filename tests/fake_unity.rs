@@ -949,6 +949,10 @@ mod unix {
         assert_success(&output);
         assert_contains(&stdout(&output), "com.unity.template.fps");
 
+        let output = env.ucom(&["cache", "list"]).output().unwrap();
+        assert_success(&output);
+        assert_contains(&stdout(&output), "Project templates\n  - fps 5.1.6 ");
+
         let new = |extra: &[&str]| {
             let mut args = vec!["--template", "fps", "--wait"];
             args.extend(extra);

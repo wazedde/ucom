@@ -168,7 +168,8 @@ fn is_remote_content_newer(url: &str, local_time: SystemTime) -> anyhow::Result<
     Ok(local_datetime < remote_datetime)
 }
 
-fn sanitize_filename(filename: &str) -> String {
+/// The name of the cache file for a URL.
+pub fn sanitize_filename(filename: &str) -> String {
     filename.replace(|c: char| !c.is_ascii_alphanumeric(), "_")
 }
 

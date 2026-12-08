@@ -10,6 +10,6 @@ pub struct CacheArguments {
 pub enum CacheCommand {
     /// Remove all cached files.
     Clear,
-    /// List the cached files.
+    /// List the cached files with their size and age.
     List,
 }

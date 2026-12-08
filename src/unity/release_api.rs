@@ -21,7 +21,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 const RELEASES_API_URL: &str = "https://services.api.unity.com/unity/editor/release/v1/releases";
-const RELEASES_FILENAME: &str = "releases_dataset.json";
+pub const RELEASES_FILENAME: &str = "releases_dataset.json";
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Releases {
